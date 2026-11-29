@@ -64,7 +64,7 @@ class Entry:
         finally:
             os.close(directory)
 
-    def _request(self, kind, acceptance, files, review_required, plan=None):
+    def _request(self, kind, acceptance, files, review_required, plan=None, execution_profiles=None):
         dw.direct_request(kind, False, None)
         if type(review_required) is not bool:
             raise ValueError('boolean_required')
@@ -77,6 +77,9 @@ class Entry:
         if plan is not None:
             from development_plan import validate_plan
             request['plan'] = copy.deepcopy(validate_plan(plan))
+        if execution_profiles is not None:
+            from development_profiles import validate
+            request['execution_profiles'] = validate(execution_profiles, self.c.binding, plan)
         return request
 
     def _choice(self, choice):
@@ -96,13 +99,20 @@ class Entry:
         return candidate['value']['enabled']
 
     def enter(self, *, kind, choice, native, acceptance, files, review_required=True,
-              policy_acceptance=None, plan=None):
+              policy_acceptance=None, plan=None, execution_profiles=None):
         self._choice(choice)
         available = native_check(native, self.c.binding['coordinator'])
         # Small/conversation requests can stay stateless and avoid policy/role reads.
         if kind in ('conversation', 'small_change') and not self.path.exists():
             return dw.decision(self.c.project, kind, direct=choice['mode'] == 'direct', native_available=available)
-        request = self._request(kind, acceptance, files, review_required, plan)
+        request = self._request(kind, acceptance, files, review_required, plan, execution_profiles)
+        if execution_profiles is not None and choice['mode'] == 'workflow':
+            from development_profiles import availability
+            status = availability(execution_profiles)
+            if status != 'workflow' and not self.path.exists() and not self.c.path.exists():
+                return dict(decision=status, profile_status=status)
+            if self.c.path.exists() and not self.path.exists():
+                raise ValueError('profile_entry_must_precede_controller')
         private_file(self.c.path, self.c.project)
         candidate = None if choice['mode'] == 'direct' else dw.policy_snapshot(self.c.project)
         if choice['mode'] == 'direct':
@@ -141,6 +151,10 @@ class Entry:
                     s = self.c._read()
                     if s.get('plan') != request.get('plan'):
                         raise ValueError('entry_controller_plan_mismatch')
+                    if s.get('execution_profiles', {}).get('selection') != request.get('execution_profiles'):
+                        raise ValueError('entry_controller_profile_mismatch')
+                    from development_profiles import check_entry_binding
+                    check_entry_binding(self.c, s, self.path)
                     if s['acceptance'] != acceptance or s['files'] != request['files']:
                         raise ValueError('entry_controller_scope_mismatch')
                     if s['policy'] != policy_acceptance['limits'] or s['policy_source']['sha256'] != policy_acceptance['sha256']:
@@ -151,6 +165,8 @@ class Entry:
             return self.c.begin(kind=kind, direct=False, native_available=available,
                                 acceptance=acceptance, files=request['files'],
                                 expected_policy={k: copy.deepcopy(policy_acceptance[k]) for k in ('sha256', 'limits')},
+                                execution_profiles=request.get('execution_profiles'),
+                                profile_entry=str(self.path.absolute()) if execution_profiles is not None else None,
                                 **({'plan': plan} if plan is not None else {}))
 
     def _report_save(self, output):
@@ -205,6 +221,8 @@ class Entry:
                     raise ValueError('entry_controller_policy_mismatch')
                 if s.get('plan') != (j['request'].get('plan') if j else s.get('plan')):
                     raise ValueError('entry_controller_plan_mismatch')
+                if j and s.get('execution_profiles', {}).get('selection') != j['request'].get('execution_profiles'):
+                    raise ValueError('entry_controller_profile_mismatch')
                 if s['version'] == 3:
                     return self._report_plan(output, s, j)
                 stages = s['stages']
@@ -272,6 +290,8 @@ class Entry:
                 output['workflow_complete'] = bool(j and j['choice']['mode'] == 'workflow' and
                     not output['omissions'] and output['independent_review'] == 'pass')
                 output['functionality'] = output['independent_review']
+                from development_profiles import report
+                report(output, s)
                 return self._report_save(output)
 
     def _report_plan(self, output, s, j):
@@ -302,6 +322,8 @@ class Entry:
         output['workflow_complete'] = bool(j and j['choice']['mode'] == 'workflow' and not output['omissions'] and
             valid and s['phase'] == 'completed' and gates['complete'])
         if output['workflow_complete']: output['reviewed_snapshot'] = s['stages'][-1]['snapshot']
+        from development_profiles import report
+        report(output, s)
         return self._report_save(output)
 
 

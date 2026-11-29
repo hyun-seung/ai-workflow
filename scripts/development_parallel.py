@@ -245,7 +245,9 @@ class Batch:
             try: os.fsync(directory)
             finally: os.close(directory)
 
-    def propose(self, *, plan: dict, native, max_active_workers, reason, config=None):
+    def propose(self, *, plan: dict, native, max_active_workers, reason, config=None, execution_profiles=None):
+        if execution_profiles is not None:
+            raise ValueError('explicit_development_profiles_batch_unsupported')
         p = validate_batch_plan(self.project, plan)
         positive(max_active_workers); ref(reason)
         dw.exact(native, 'client status capacity source_ref observer')
@@ -317,7 +319,7 @@ class Batch:
                     e = self.entry(m, u)
                     if e.path.exists() or e.c.path.exists(): raise ValueError('existing_unit_cannot_be_adopted')
                 self._bind(m, create=True)
-                dw.Controller._save(self, m)  # Existing fsync/atomic private storage, before any child admission.
+                dw.LegacyController._save(self, m)  # Existing fsync/atomic private storage, before any child admission.
             # Partial admission crash is resumable; never re-creates an existing stage.
             for u in selected['plan']['units']:
                 e = self.entry(m, u)

@@ -1,5 +1,7 @@
 # 수용한 위임·프로필과 관리 실행 연결
 
+[개발 Entry의 고정 프로필](development-workflow.md#고정-실행-프로필-선택-선택적-v1)은 별도 opt-in 선택 계약을 같은 dispatch_guard에 연결하고 아래 완료 비교 함수를 재사용한다. 기존 routing-choice journal의 소급 생성을 요구하지 않는다. `--development-state`/`--development-stage-id`와 routing-choice 옵션은 함께 사용하지 않는다. 기존 routing 경로와 이력은 그대로이며 개발 경로의 제한된 followup 지원을 이 문서의 기존 routing 연결에 확대 적용하지 않는다.
+
 상태: 명시한 선택 파일을 기존 `dispatch_guard.py start`에 연결하는 opt-in 경로와 완료 프로필 대조 구현. [실제 Sol/medium worker 한 건](routing-integration-check.md)에서 역할 수신·요청/실행환경 적용값·재조회·정확한 종료를 확인했다. 공급자 실제 관측·토큰 수집·앱 입력/선택 UI 자동 연결은 미확인이다.
 
 기존 [선택 기록](routing-choices.md), [관리 실행기](delegation.md), [프로필 수집](execution-profiles.md)을 연결한다. 실행기를 새로 만들거나 현재 대화의 모델을 바꾸지 않는다. 선택 파일 옵션이 없으면 기존 실행 경로를 사용한다.

@@ -37,7 +37,7 @@ def policy(value):
     exact(value, 'version enabled max_dispatches max_fix_rounds')
     if (type(value['version']) is not int or value['version'] != POLICY_VERSION or
             type(value['enabled']) is not bool or type(value['max_dispatches']) is not int or
-            not 2 <= value['max_dispatches'] <= 9 or type(value['max_fix_rounds']) is not int or
+            not 2 <= value['max_dispatches'] <= 11 or type(value['max_fix_rounds']) is not int or
             not 0 <= value['max_fix_rounds'] <= 3):
         raise ValueError('invalid_policy')
     return value
@@ -191,7 +191,8 @@ class LegacyController:
         s = read_json(self.path)
         if not isinstance(s, dict) or s.get('version') != VERSION:
             raise ValueError('unsupported_workflow_schema_preserve_original_no_migration')
-        exact(s, 'version binding policy policy_source acceptance files phase round stages receipts integrity')
+        exact(s, 'version binding policy policy_source acceptance files phase round stages receipts integrity' +
+              (' execution_profiles' if 'execution_profiles' in s else ''))
         if type(s['version']) is not int or s['version'] != VERSION or s['binding'] != self.binding:
             raise ValueError('workflow_binding_mismatch')
         if s['integrity'] != digest({k: v for k, v in s.items() if k != 'integrity'}):
@@ -261,7 +262,8 @@ class LegacyController:
                                 intent=None, native=None, snapshot=reviewed, result=None))
         s['phase'] = 'ready'
 
-    def begin(self, *, kind, direct, native_available, acceptance, files, expected_policy=None):
+    def begin(self, *, kind, direct, native_available, acceptance, files, expected_policy=None,
+              execution_profiles=None, profile_entry=None):
         if direct_request(kind, direct, native_available):
             return {'decision': 'direct'}
         if (not isinstance(acceptance, dict) or not 1 <= len(acceptance) <= 64):
@@ -286,7 +288,8 @@ class LegacyController:
             if not native_available:
                 return {'decision': 'unavailable'}
         with locked(self.path.with_suffix('.lock'), self.project):
-            if self.path.exists():
+            new = not self.path.exists()
+            if not new:
                 s = self._read()
                 if (s['acceptance'], s['files']) != (acceptance, files):
                     raise ValueError('begin_conflict')
@@ -308,11 +311,15 @@ class LegacyController:
                          policy_source=dict(path=str(self.project / POLICY), version=POLICY_VERSION,
                                             sha256=actual['sha256']), acceptance=acceptance,
                          files=files, phase='ready', round=0, stages=[], receipts={}, integrity=None)
+            from development_profiles import admit
+            pending = admit(self, s, execution_profiles, profile_entry, new=new)
+            if pending is not None: return pending
+            if new:
                 self._stage(s, 'developer')
                 self._save(s)
             return self._view(s)
 
-    def reserve(self, stage_id, intent):
+    def reserve(self, stage_id, intent, *, profile_launch=None):
         intent = copy.deepcopy(validate_intent(intent))
         with locked(self.path.with_suffix('.lock'), self.project):
             s = self._read(); stage = s['stages'][-1]
@@ -321,6 +328,8 @@ class LegacyController:
             if stage['intent'] is not None:
                 if stage['intent'] != intent:
                     raise ValueError('conflicting_launch_reservation')
+                from development_profiles import reserve as reserve_profile
+                reserve_profile(self, s, stage, intent, profile_launch, {})
                 return self._view(s)  # Never reissue submit-once, including after restart.
             if s['phase'] != 'ready':
                 raise ValueError('cannot_reserve_cancelled_stage')
@@ -336,10 +345,13 @@ class LegacyController:
             from dispatch_guard import Ledger
             ledger = Ledger(intent['guard_directory'], self.project, self.binding['coordinator'])
             with ledger.lock():
-                if intent['guard_operation_id'] in ledger.read()['operations']:
+                operations = ledger.read()['operations']
+                if intent['guard_operation_id'] in operations:
                     raise ValueError('preexisting_operation_cannot_be_retroactively_reserved')
                 if stage['role'] == 'reviewer' and snapshot(self.project, s['files']) != stage['snapshot']:
                     raise ValueError('code_changed_before_review')
+                from development_profiles import reserve as reserve_profile
+                reserve_profile(self, s, stage, intent, profile_launch, operations)
                 stage['intent'] = intent
                 self._save(s)  # Durable BEFORE permission to invoke dispatch_guard is returned.
             view = self._view(s)
@@ -359,12 +371,20 @@ class LegacyController:
             limits = data['requests'].get(self.binding['request_id'], {})
             if (op.get('state') not in ('bound', 'released') or op.get('request_id') != self.binding['request_id'] or
                     op.get('dispatch_id') != n['dispatch_id'] or op.get('task_id') != n['task_id'] or
-                    plan.get('project') != str(self.project) or plan.get('model') is not None or
-                    plan.get('effort') is not None or usage.get('actor_id') != n['usage_actor_id'] or
+                    plan.get('project') != str(self.project) or usage.get('actor_id') != n['usage_actor_id'] or
                     usage.get('role') != ({'developer': 'backend', 'reviewer': 'verifier', 'frontend': 'frontend', 'backend': 'backend', 'pre_design': 'designer', 'visual_review': 'designer'}[role]) or
                     not usage.get('task_title') or limits.get('max_active_workers') != self._guard_concurrency() or
                     limits.get('max_dispatches_per_request') != self._read()['policy']['max_dispatches']):
                 raise ValueError('orca_registered_guard_usage_binding_required')
+            from development_profiles import guard_plan
+            state = self._read()
+            stage = next(x for x in state['stages'] if x['intent'] == intent_for(n))
+            guard_plan(self, state, stage, plan, data['operations'], before_start=False)
+            reservation = state.get('execution_profiles', {}).get('reservations', {}).get(stage['id'])
+            if reservation and n['provider'] != 'codex':
+                raise ValueError('development_profile_provider_mismatch')
+            if reservation and reservation['predecessor'] and actor(n) != actor(reservation['predecessor']['native']):
+                raise ValueError('followup_native_session_changed')
 
     def _guard_concurrency(self):
         # Historical standalone controllers retain their exact serial contract.
@@ -516,9 +536,14 @@ class LegacyController:
 
 
 from development_plan import PlanMixin
+from development_profiles import ProfileMixin
 
 
-class Controller(PlanMixin, LegacyController):
+class Controller(ProfileMixin, PlanMixin, LegacyController):
+    def correct_evidence(self, **kwargs):
+        from development_evidence_correction import correct
+        return correct(self, **kwargs)
+
     def checked_complete(self, receipt, *, capture_manifest):
         """Point-in-time capture preflight, then the unchanged completion gates.
 
@@ -556,7 +581,7 @@ def actor_from_coordinator(coordinator):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['entry', 'report', 'decision', 'begin', 'next', 'reserve', 'attach', 'complete', 'cancel', 'select_design'])
+    parser.add_argument('command', choices=['entry', 'report', 'decision', 'begin', 'next', 'reserve', 'attach', 'complete', 'cancel', 'select_design', 'correct_evidence', 'record_profile'])
     parser.add_argument('--project', required=True)
     parser.add_argument('--request-id')
     parser.add_argument('--coordinator')

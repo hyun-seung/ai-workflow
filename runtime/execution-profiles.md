@@ -1,5 +1,7 @@
 # 요청·실행환경·실제 관측 프로필
 
+[개발 프로필 opt-in](development-workflow.md#고정-실행-프로필-선택-선택적-v1)은 선택값을 별도로 동결하고 이 문서의 세 관측 단계를 대조한다. `record_profile`은 명시한 native metadata만 읽고 정확한 완료 stage/snapshot과 task/dispatch/provider session/interval에 연결한다. report의 selected와 evidence의 requested/effective/contexts는 서로 대체하지 않는다. 프로필 확인·코드 품질·사용량 완전성은 독립된 결과이며, 필수 프로필 미확인/불일치는 프로필 검증 완료가 아니다. 합성 시험으로 실제 native 실행을 주장하지 않는다.
+
 모델·effort는 세 종류의 근거를 구분한다. 요청값이나 도구 기본값으로 실제 관측값을 채우지 않는다.
 
 | 구분 | 사용하는 근거 | 의미 |

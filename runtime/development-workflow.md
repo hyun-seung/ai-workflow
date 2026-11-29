@@ -78,7 +78,7 @@ Entry journal version 1은 v2 controller와 별도다. 정확한 최상위 필�
 {"version": 1, "enabled": true, "max_dispatches": 4, "max_fix_rounds": 1}
 ```
 
-version은 정수 1, enabled는 boolean, max_dispatches는 정수 2..9, max_fix_rounds는 정수 0..3이다. boolean을 정수 대신 사용할 수 없다. 기존 단일 Entry의 동시 수는 1이며 정책 v1에는 변경 필드가 없다. 새 Batch의 동시 수는 아래 별도 수용 계약으로 선택한다. 지원 가능한 최댓값이 실제 허용량은 아니며 더 좁은 사용자 선택을 우선한다. 정책 파일은 실행 상한 설정이며, 명시 수용은 아래 entry journal의 별도 기록으로 연결한다. 파일의 존재나 enabled 자체는 보안 권한, native 접근 가능성, 전역 위임 승인, 자동 공개 승인이 아니다. 조율자는 최초 연결 때 필요한 선택과 실제 권한을 확인하고 기록하며 요청마다 같은 선택을 재확인하지 않는다. 기존 요청의 정책·AC·파일 목록은 begin에서 고정한다. 새 admission은 no-follow descriptor로 읽은 enabled 정책 snapshot의 원문 SHA256·version·inode/mtime/ctime/size를 확보하고 상태 잠금 안에서 실제 파일을 다시 열어 대조한다. true→false나 삭제는 opt_in_required, 내용/상한/파일 정체성 변경과 symlink 교체는 오류로 거부하며 상태를 생성하지 않는다. 이미 시작한 요청은 저장된 승인 snapshot과 상한을 유지하며 begin 재호출도 새 정책을 채택하지 않는다. 정책 파일 편집은 실행 중 worker를 중단하는 명령이 아니므로 취소는 cancel과 공식 native stop으로 처리한다.
+version은 정수 1, enabled는 boolean, max_dispatches는 정수 2..11, max_fix_rounds는 정수 0..3이다. boolean을 정수 대신 사용할 수 없다. 기존 단일 Entry의 동시 수는 1이며 정책 v1에는 변경 필드가 없다. 새 Batch의 동시 수는 아래 별도 수용 계약으로 선택한다. 지원 가능한 최댓값이 실제 허용량은 아니며 더 좁은 사용자 선택을 우선한다. 정책 파일은 실행 상한 설정이며, 명시 수용은 아래 entry journal의 별도 기록으로 연결한다. 파일의 존재나 enabled 자체는 보안 권한, native 접근 가능성, 전역 위임 승인, 자동 공개 승인이 아니다. 조율자는 최초 연결 때 필요한 선택과 실제 권한을 확인하고 기록하며 요청마다 같은 선택을 재확인하지 않는다. 기존 요청의 정책·AC·파일 목록은 begin에서 고정한다. 새 admission은 no-follow descriptor로 읽은 enabled 정책 snapshot의 원문 SHA256·version·inode/mtime/ctime/size를 확보하고 상태 잠금 안에서 실제 파일을 다시 열어 대조한다. true→false나 삭제는 opt_in_required, 내용/상한/파일 정체성 변경과 symlink 교체는 오류로 거부하며 상태를 생성하지 않는다. 이미 시작한 요청은 저장된 승인 snapshot과 상한을 유지하며 begin 재호출도 새 정책을 채택하지 않는다. 정책 파일 편집은 실행 중 worker를 중단하는 명령이 아니므로 취소는 cancel과 공식 native stop으로 처리한다.
 
 현재 AI는 `conversation`, `small_change`, `development` 중 의미를 직접 공급한다. 키워드 분류기나 분류 모델을 호출하지 않는다. `direct=true`는 직접 처리/위임 금지 사용자 선택을 뜻하며 가장 우선한다. conversation, small_change, direct 경로는 정책·역할 본문을 읽거나 상태 디렉터리를 생성하지 않고 direct를 반환한다. development에 정책이 없거나 enabled=false이면 opt_in_required, native 도구가 없으면 unavailable이다. 이 둘 모두 상태를 만들지 않는다.
 
@@ -351,3 +351,54 @@ view/Entry report에 `frontend_quality_active`, `frontend_prerequisite`, `fronte
 후속 v3 실증에서는 기존 가상 화면을 수정하지 않고 새 Entry·실행 전 예약 → 실제 프론트엔드 자체 검사 3개 → 별도 디자이너의 390/1280 CSS px 구현 화면 관측 → 별도 검증자의 독립 검토까지 실행했다. 검증자는 화면 캡처와 소스를 대조하고 합성 경계 검사 7개를 통과했다. 세 배정의 정확한 종료와 소유 서버·탭 정리를 확인했다. 새 UI 구현, 시안 생성·사람 선택, 혼합 구현이나 앱 입력 자동 연결의 검증으로 확대하지 않는다.
 
 이 실증은 **부분 마감**이다. 앞 두 배정은 실제 Stop·SQLite 수입과 재처리를 확인했지만, 앱 재시작을 거친 마지막 검증자는 Stop 영수증과 canonical provider 세션 ID를 공식 조회에서 확보하지 못했다. 독립 검토 보고서는 보존하되 마지막 attach/complete를 만들지 않았고 최종 workflow_complete는 false다. 원인을 확정하지 않았으며 새 실행이나 원본 탐색으로 누락을 숨기지 않는다. 공식 식별자와 실제 Stop 근거가 확보돼야 같은 배정의 최종 연결을 재개할 수 있다. 지속 위임은 별도의 명시 사용자 지시로 선택했으며, 이 실증에서는 해당 로컬 정책을 유지했다.
+
+
+### 종료된 시각 증거의 참조 연결 정정
+
+`Controller.correct_evidence(correction_id=..., instruction_ref=..., expected_state_sha256=..., prior_receipt_id=..., receipt=...)`와 CLI `correct_evidence --input <args.json>`는 strict plan v2/v3의 최신 visual_review가 성공 종료·pass 주장을 제출했지만 상세 참조 미연결로 수정 한도에서 exhausted인 경우만 지원한다. 컨트롤러당 1회이며 후속 단계가 생긴 뒤 새 정정은 거부한다. 기존 결과·AC·지적·관찰·native·snapshot은 바꾸지 않고, 원래 quality 관찰에서 이미 언급된 image 참조만 기존 evidence 목록 뒤에 추가한다. 새 receipt id와 원래 source_tool을 보존하는 설명, 명시 instruction_ref, 변경 전 상태의 바이트 SHA-256을 전달한다.
+
+API는 최신 소스·고정 기준·독립성·엄격 gate·정확한 guard release/succeeded를 검사하고, 원래 상태 바이트·원래 receipt를 포함한 선택적 evidence_correction journal과 새 활성 receipt·원래 다음 reviewer 단계를 하나의 원자적 저장으로 기록한다. 사용 횟수·수정 횟수·기존 Entry/guard는 변경하지 않는다. 동일 입력은 멱등이며 다른 정정·판정 변경·소스 변경·종료 미확인·예산 부족·누락 미해결은 상태 변경 전에 거부한다. 새 reviewer는 기존 reserve→guard→native 절차를 따라야 한다. 이 API는 이미지 진위 인증·사용자 보안 승인·필수 검토 생략 수단이 아니다. 원래 중단 결과는 감사 journal에 남고 `report`는 후속 독립 기능 검증 전 완료로 판정하지 않는다.
+
+## 고정 실행 프로필 선택 (선택적 v1)
+
+앞 절의 `native-default`는 기존 경로의 계약이다. 새 요청의 `Entry.enter` 또는 `Controller.begin`에만 `execution_profiles`를 명시하면 v2/v3 상태 안에 버전 1 확장을 저장한다. 원래 이력·정책·역할 계획의 버전과 의미는 유지하며 과거 요청에 소급 추가하거나 중간에 교체하지 않는다. 작은 요청·직접 처리는 기존 경로를 유지한다. `workflow.json`의 고정 역할 권고는 자동 적용하지 않는다.
+
+현재 AI가 역할·난이도·위험을 판단하고 각 역할에 512자 이하 이유를 기록한다. 코드는 동의를 해석하거나 분류 모델을 호출하지 않고, 정확한 요청·조율자 actor·권한 범위·지원 조합과 불변 digest를 검사한다. 위임의 `policy_acceptance`, 프로필 선택 권한, native 지원 관측은 별개다. `delegation_decision_maker=coordinator`만으로 모델 변경 동의를 만들지 않는다. 선택 파일은 보안 승인이나 모델 가용성 보증이 아니다.
+
+`execution_profiles`의 정확한 필드는 다음과 같다. 모든 source_ref는 비어 있지 않은 512자 이하 참조이며 실제 근거는 비공개로 보관한다.
+
+- `version:1`, `binding`: 컨트롤러와 같은 `{project,request_id,coordinator,coordinator_actor}`.
+- `roles`: 필요한 실제 usage 역할마다 `{model,effort,reason}`. 기본 계획은 backend/verifier, 명시 계획은 frontend/backend/designer/verifier 중 실제 순서에 필요한 역할만 포함한다.
+- `authority`: `{mode,source_ref,binding,allowed,native_acceptance}`. mode는 `explicit` 또는 `bounded_coordinator`, binding은 같은 요청이다. allowed는 역할별 최대 16개의 정확한 `{model,effort}` 조합이며 explicit은 선택한 한 조합만 허용한다. native_acceptance는 역할별 `{model,effort,source_ref}`로 선택값의 구체적인 사용자 수용을 기록한다.
+- `capability`: `{client:"orca",status,observer,source_ref,actions,pairs}`. status는 unknown/available/unavailable, actions는 start와 선택적 followup, pairs는 공식 도구를 확인한 지원 조합이다. unknown은 observer/source_ref=null, actions/pairs=[]이며 unavailable도 actions/pairs=[]다. 확인된 상태의 observer는 조율자다. unknown은 `native_check_required`, 확인된 부재는 `unavailable`이며 컨트롤러를 만들지 않는다.
+
+설치 Orca orchestration 가이드는 사용자가 모델을 지정했을 때만 `--model`을 추가하도록 한다. 따라서 bounded_coordinator도 구체적인 native_acceptance를 생략할 수 없다. 기능 지원 관측은 coordinator의 공식 도구 관측이며 계정별 availability oracle이 아니다. 선택은 전역 모델 설정을 바꾸지 않는다.
+
+Entry의 같은 선택은 재시작 뒤 재사용하며 질문을 반복하지 않는다. 초기 승인 입력의 `execution_profiles`는 그대로 다시 전달한다. `reserve(stage_id, intent, profile_launch={"action":"start","previous":null})`가 역할 선택, 권한/지원 digest, stage·actor·operation·소스 snapshot을 한 저장으로 고정한 뒤 submit_once를 반환한다. 생략한 profile_launch는 start다. 동일 예약의 재호출은 none이며 바뀐 선택/launch는 거부한다.
+
+```sh
+python3 scripts/development_workflow.py entry --project /private/example/project \
+  --request-id request_example --coordinator coordinator_example --coordinator-actor codex/session_example \
+  --state /private/example/state/controller.json --entry-state /private/example/state/entry.json \
+  --input /private/example/accepted-entry.json
+python3 scripts/dispatch_guard.py --project /private/example/project --directory /private/example/guard \
+  start --request-id request_example --operation-id operation_example --max-active-workers 1 \
+  --max-dispatches-per-request 4 --spec-file /private/example/task.md --agent codex --worktree current \
+  --model example-model --effort medium --usage-role backend --usage-actor-id actor_example \
+  --usage-task-title 'Example implementation' --development-state /private/example/state/controller.json \
+  --development-stage-id STAGE_FROM_RESERVE
+```
+
+위 guard 호출은 Entry 뒤 `reserve`에서 submit_once를 실제 받은 경우에만 실행한다. 예시 모델은 가상 값이다. guard는 시작 전에 같은 요청 한도·예약·소스를 검사하고, attach/report는 실제 등록된 operation의 역할·프로필·선택 연결을 검사한다. 기존 routing-choice journal을 소급 만들 필요는 없으며 두 선택 연결 옵션을 함께 쓰지 않는다. 기존 멱등성·공유 한도·독립 검토·UI 품질·수정 gate는 계속 적용한다.
+
+followup은 `profile_launch={"action":"followup","previous":"원래 operation"}`를 예약하고 guard followup에 같은 state/stage 및 previous를 전달한다. 이때 `--model/--effort`는 전달하지 않는다. 같은 논리 요청의 종료가 확인된 predecessor와 원래 start 계보, 실제 프로필 pass 근거, 물리 세션과 선택 조합을 검증한다. 그 계보의 근거는 이후 교체하지 않는다. 관측 부족이나 프로필 전환은 followup으로 처리하지 않으며 별도로 허용된 fresh start를 같은 누적 한도 안에서 예약해야 한다. 자동 fallback/retry는 없다. 프로필 opt-in의 retry는 지원하지 않는다.
+
+Batch는 이번 버전에서 명시 프로필을 지원하지 않는다. `Batch.propose/enter(execution_profiles=...)`는 manifest/child/guard 상태 생성 전에 거부하며 unit plan의 알 수 없는 필드도 기존 엄격 스키마로 거부한다. 프로필이 없는 Batch와 동결된 predecessor 증거는 기존 계약을 유지한다.
+
+완료 뒤 `record_profile(stage_id,metadata_path,source_snapshot)` 또는 CLI의 같은 이름 명령으로 명시한 비공개 native metadata 한 파일을 연결한다. 정확한 request/role/task/dispatch/provider session/닫힌 interval과 완료 snapshot을 검사하고 기존 [프로필 대조](execution-profiles.md)를 재사용한다. requested/effective/contexts를 별도로 보존하며 누락을 요청값으로 채우지 않는다. 토큰 측정 없이도 정확한 닫힌 interval의 프로필을 검사할 수 있다. 같은 증거는 replay, 보완은 추가만 허용하며 불일치는 지우지 않는다.
+
+report는 `code_quality_complete`, `profile_verification`(pass/fail/unverified), `usage_complete`를 구분한다. opt-in의 필수 프로필이 없거나 불일치하면 기능 검토 pass여도 `workflow_complete=false`다. metadata와 source_ref는 조율자의 관측 근거이며 인증 증명이 아니다. 합성·CLI 시험은 실제 모델 실행·최적화·사용량 절감의 증명이 아니며, 실제 명시 프로필 native chain은 별도 승인된 실행으로 확인해야 한다.
+
+선택 검증과 기존 선택/digest 대조는 v2/v3의 원래 controller admission 잠금 안에서 수행한다. 새 Entry로 진입한 프로필 상태에는 Entry의 경로와 request/choice/policy_acceptance digest를 함께 보관하고, 상태 읽기·예약·guard admission에서 소유 Entry와 다시 대조한다. 잠금 전에 본 파일 존재 여부로 선택을 확정하지 않는다. Entry 없는 명시적 low-level `Controller.begin`은 계속 지원하지만 다른 Entry의 이력으로 소급 채택하지 않는다. 정상적인 동일 선택 재사용과 기존 policy admission 검사는 유지한다.
+
+프로필 metadata는 JSON 객체여야 하며 다른 root는 기존 CLI의 JSON 오류/exit 2로 거부한다. 원래 `dispatch_usage`의 version 1, 수집 source, native dispatch actor와 명시 request_binding을 검사한 뒤 등록 usage actor로 연결한다. native actor_id는 dispatch_id이고 등록 actor와 별개다. 토큰 미측정 경로의 request_binding 생략과 task_attributed=false는 허용하되, 존재하는 request_binding이 explicit과 모순되면 거부한다. 다른 stage의 동일 physical measurement key 또는 같은 provider session의 겹치는 source line interval은 새 기록과 저장된 이력 모두에서 거부한다. 같은 stage의 replay/보완과 겹치지 않는 후속 턴의 프로필 관측은 허용하며 토큰 실측을 필수로 만들지 않는다.

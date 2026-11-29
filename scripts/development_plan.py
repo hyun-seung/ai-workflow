@@ -296,7 +296,13 @@ class PlanMixin:
         s = read_json(self.path)
         if s.get('version') != 3:
             return super()._read()
-        d.exact(s, 'version binding policy policy_source acceptance files phase round stages receipts integrity plan plan_hash design_decisions')
+        return self._validate_plan_state(s)
+
+    def _validate_plan_state(self, s):
+        d = api()
+        d.exact(s, 'version binding policy policy_source acceptance files phase round stages receipts integrity plan plan_hash design_decisions' +
+                (' evidence_correction' if 'evidence_correction' in s else '') +
+                (' execution_profiles' if 'execution_profiles' in s else ''))
         if (type(s['version']) is not int or s['binding'] != self.binding or s['integrity'] != digest({k: v for k, v in s.items() if k != 'integrity'}) or
                 s['plan_hash'] != digest(validate_plan(s['plan']))):
             raise ValueError('plan_binding_integrity_mismatch')
@@ -357,6 +363,9 @@ class PlanMixin:
             self._decision(s, decision)
         if s['phase'] == 'completed' and (cursor != len(seq) or (s['plan']['human_selection'] and not s['design_decisions'])):
             raise ValueError('required_gates_bypassed')
+        if 'evidence_correction' in s:
+            from development_evidence_correction import validate_journal
+            validate_journal(self, s)
         return s
 
     def begin(self, *, plan=None, **kwargs):
@@ -384,7 +393,8 @@ class PlanMixin:
             if candidate != actual: raise ValueError('policy_changed_during_admission')
             if expected is not None and expected != dict(sha256=actual['sha256'], limits=actual['value']):
                 raise ValueError('accepted_policy_changed_before_admission')
-            if self.path.exists():
+            new = not self.path.exists()
+            if not new:
                 s = self._read()
                 if not is_v3(s) or (s['plan'], s['files'], s['acceptance']) != (plan, files, acceptance):
                     raise ValueError('begin_plan_conflict_no_migration')
@@ -396,6 +406,10 @@ class PlanMixin:
                          policy_source=dict(path=str(self.project / d.POLICY), version=1, sha256=actual['sha256']),
                          acceptance=acceptance, files=files, phase='ready', round=0, stages=[], receipts={},
                          integrity=None, plan=plan, plan_hash=digest(plan), design_decisions=[])
+            from development_profiles import admit
+            pending = admit(self, s, kwargs.get('execution_profiles'), kwargs.get('profile_entry'), new=new)
+            if pending is not None: return pending
+            if new:
                 self._stage(s, sequence(plan)[0]); self._save(s)
             return self._view(s)
 

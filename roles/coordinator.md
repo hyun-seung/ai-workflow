@@ -53,3 +53,5 @@ Orca + Codex 완료 알림은 [완료 처리](../runtime/completion.md)에 따�
 [이 역할의 적용 스킬](../.agents/skills/ai-role-coordinator/SKILL.md)을 필요한 작업에 사용한다. [역할별 연결 기준](../skills/README.md)에 따라 스택·변경 범위에 맞는 원본만 읽고 실제 사용·수정·검증과 다음 역할에 전달할 내용을 결과에 남긴다. 설치 자체를 검토 완료로 간주하지 않는다.
 
 기술 문서 작업은 [작성자 역할](technical-writer.md)과 [절차](../runtime/technical-documentation.md)를 전달하고, 검토 결론과 사람의 정책 결정을 구분한다.
+
+새 개발 요청의 [고정 프로필 선택](../runtime/development-workflow.md#고정-실행-프로필-선택-선택적-v1)을 활성화할 때는 현재 AI가 역할·난이도·위험과 짧은 이유를 판단한다. 위임 동의와 모델/effort 선택 권한, 공식 native 지원 관측을 각각 전달하고 구체적인 프로필 수용을 생략하지 않는다. 코드가 검사한 선택과 실제 관측을 구분하며, 중간 교체·숨은 fallback·예산 초기화 없이 같은 선택을 재사용한다. 기능 검토·프로필 검증·사용량 완전성은 각각 보고한다.

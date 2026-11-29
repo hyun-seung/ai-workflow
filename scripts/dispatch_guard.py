@@ -110,6 +110,10 @@ class Ledger:
             if known and known != limits:
                 raise ValueError('request_limits_changed_replan_explicitly')
             old = data['operations'].get(operation_id)
+            if plan.get('development_profile') is not None:
+                from development_profiles import guard_admission
+                guard_admission(self, request_id, operation_id, plan, limits, data['operations'],
+                                before_start=old is None or old['state'] == 'not_started')
             if old:
                 if old['request_id'] != request_id or old['plan'] != plan:
                     raise ValueError('operation_binding_conflict')
@@ -371,6 +375,19 @@ def make_plan(args, ledger):
         plan.update(previous=args.previous, previous_dispatch=old['dispatch_id'], previous_task=old['task_id'], previous_run=old['run_id'])
         if args.command == 'followup' and (args.model or args.effort):
             raise ValueError('followup_preserves_native_profile')
+    development_state = getattr(args, 'development_state', None)
+    development_stage = getattr(args, 'development_stage_id', None)
+    if development_state is not None or development_stage is not None:
+        if not development_state or not development_stage or getattr(args, 'routing_choice_file', None):
+            raise ValueError('development_profile_requires_state_stage_and_no_routing_choice')
+        from development_workflow import Controller
+        state = read_json(private_file(development_state, project))
+        c = Controller(project, args.request_id, ledger.coordinator, development_state, state['binding']['coordinator_actor'])
+        state = c._read()
+        reservation = state.get('execution_profiles', {}).get('reservations', {}).get(development_stage)
+        if reservation is None:
+            raise ValueError('frozen_development_profile_reservation_required')
+        plan['development_profile'] = reservation
     return plan, text
 
 
@@ -397,6 +414,8 @@ def main(argv=None):
         q.add_argument('--worktree',default='current')
         q.add_argument('--agent',default='codex')
         q.add_argument('--model');q.add_argument('--effort')
+        q.add_argument('--development-state', type=Path)
+        q.add_argument('--development-stage-id')
         q.add_argument('--usage-role');q.add_argument('--usage-actor-id');q.add_argument('--usage-task-title')
         q.add_argument('--routing-choice-file',type=Path)
         q.add_argument('--routing-revision',type=int)

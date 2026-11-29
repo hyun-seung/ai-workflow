@@ -135,7 +135,7 @@ class DevelopmentWorkflowTests(unittest.TestCase):
         self.assertFalse(self.state.parent.exists())
 
     def test_policy_is_strict_and_bounded(self):
-        for change in [dict(version=True), dict(extra=1), dict(max_dispatches=10), dict(max_fix_rounds=4), dict(enabled=1)]:
+        for change in [dict(version=True), dict(extra=1), dict(max_dispatches=12), dict(max_fix_rounds=4), dict(enabled=1)]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 dw.policy(dict(self.p, **change))
 
