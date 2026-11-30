@@ -56,7 +56,9 @@ Claude Code의 기본 TTL은 구독 포함 사용량의 본 대화에서 1시간
 - 상시 지침에는 프로젝트 고유의 함정·필수 제약·검증 명령을 둔다. 반복 실수의 원인을 확인해 필요한 규칙을 추가하거나 기존 문구를 고친다. 새로 확인된 중요한 위험은 반복될 때까지 기다리지 않는다.
 - 상세 절차는 필요할 때 읽을 문서로 연결한다. 폴더 구조·도구 기본 행동을 장황하게 복제하지 않는다. 파일 줄 수뿐 아니라 실제 자동 로드되는 문서의 합계와 중복도 본다.
 - 완료 기준을 확인할 테스트·빌드·재현·화면 비교 수단을 제공한다. 이미 통과한 검사를 새 변경이나 불확실성 없이 반복하지 않는다. 모델이 스스로 테스트한다는 이유로 필요한 검증과 프로젝트 명령을 삭제하지 않는다.
-- 예외 없이 지켜야 하는 제약은 실행 환경의 권한·sandbox, 지원되는 hook, CI 검사 등으로 강제하고 실제 실패 경로도 확인한다. 문서에 적힌 규칙, 로컬 검사, 필수 CI/병합 조건은 서로 다르다. 이 저장소의 `dispatch_guard.py`도 관리 경로 밖의 실행을 통제하지 않는다.
+- 예외 없이 지켜야 하는 제약은 실행 환경의 권한·sandbox, 지원되는 hook, CI 검사 등으로 강제하고 실제 실패 경로도 확인한다. Claude Code의 `prompt`·`agent` hook은 모델 판단이라 결정적 강제가 아니며, 실행형 hook도 오류·시간 초과 시 처리와 `Stop` hook의 차단 횟수 제한을 확인한다. 문서에 적힌 규칙, 로컬 검사, 필수 CI/병합 조건은 서로 다르다. 이 저장소의 `dispatch_guard.py`도 관리 경로 밖의 실행을 통제하지 않는다.
 - 대문자 강조나 막연한 “깊게 생각해 / 끝까지 해” 대신 결과와 종료 조건을 적는다. reasoning 설정은 지원 범위를 확인하고, 모델별 조언을 모든 모델에 일괄 적용하지 않는다.
 
 [Claude 모범 사례](https://code.claude.com/docs/en/best-practices), [Codex 모범 사례](https://learn.chatgpt.com/guides/best-practices), [GPT-6 Astra 지침 점검](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra)을 2026-11-14 확인했다. 공급자의 권고와 이 저장소의 선택은 [점검 기록](guidance-audit-2026-11-14.md)에서 구분한다. 병렬 작업은 기존 [위임 기준](parallelism.md)을 사용한다.
+
+Claude hook 문구는 2026-11-30 [모범 사례의 hook 설명](https://code.claude.com/docs/en/best-practices#enforce-steps-with-hooks)과 [실패 처리 참조](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails)를 재확인해 보완했다. 후속 점검 결과와 적용 범위는 [11월 점검 정리](guidance-audit-2026-11-30.md)에 있다.
