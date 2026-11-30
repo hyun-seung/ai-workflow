@@ -10,6 +10,7 @@
 | Orca 로컬 Codex의 등록 배정 Stop 수집 | 프로젝트별 설치·정확한 정의 신뢰와 실제 수입을 확인한 범위에서 지원 |
 | 일반 결과 JSON/JSONL의 SQLite 수입·조회 | 기존 교환 형식의 명시 수입·내보내기 지원 |
 | 원문을 제외한 결과 요약 파일의 수동 교환 | [feedback-exchange](feedback-exchange.md)의 별도 CLI/DB로 지원; 실제 두 PC 전달은 미검증 |
+| 명시한 기존 로컬 trace 요청 목록의 배치 수집 | [local-observability](local-observability.md)의 private registry·preview/collect로 지원; 새 native 출처나 all-Mac 자동 수집이 아님 |
 | Paseo의 실행 결과 자동 변환 | 미구현·실제 실행 수집 미검증 |
 | Codex 앱의 실행 결과 자동 변환 | 미구현·실제 실행 수집 미검증 |
 | 여러 PC의 업로드·재전송·중앙 통합 | 설계 대상, 현재 자동 연결 없음 |
@@ -32,6 +33,12 @@ Codex 앱에서는 프로젝트 지침과 필요한 로컬 파일 접근을 확�
 ## 지금 사용할 수 있는 수동 교환
 
 **개인 PC 사이에서 workflow 개선 자료를 모을 때는 [최소 요약 교환](feedback-exchange.md)을 우선 사용한다.** 서버 없이 비공개 파일을 수동 전달하며, 동일한 교환 키로 가명화하고 별도 feedback DB에 중복·충돌을 검사하여 합친다. 이 도구는 아래 기존 원문 export와 별개다.
+
+한 Mac에서 이미 존재하는 여러 trace DB의 명시 요청을 반복 수집하려면
+[로컬 배치 수집](local-observability.md)을 사용한다. 기존 키와 비공개 registry의 유한 목록만 읽고,
+같은 요약은 중복, 바뀐 요청·겹치는 물리 측정은 충돌로 처리한다. 일부 실패와 미측정 범위를 표시한다.
+Orca/Codex/Paseo를 포함한 Mac 전체 workflow 개선 자료라는 목표는 유지하지만,
+이 배치는 Codex OTel/hook·Paseo 등의 출처 어댑터나 자동 검색·상주 수집기를 구현하지 않는다.
 
 다음은 가상 경로다. `result.jsonl`은 이미 공통 형식으로 검증·등록한 한 요청의 기록이며, Paseo 로그나 Codex 원본을 직접 변환하는 명령이 아니다.
 
