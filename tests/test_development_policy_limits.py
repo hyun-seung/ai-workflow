@@ -40,8 +40,8 @@ class DevelopmentPolicyLimitTests(unittest.TestCase):
         ledger.write(data)
         return ledger
 
-    def test_ten_and_eleven_admit_reserve_and_bind_exact_guard(self):
-        for limit in (10, 11):
+    def test_supported_ten_through_fourteen_admit_reserve_and_bind_exact_guard(self):
+        for limit in (10, 11, 12, 13, 14):
             with self.subTest(limit=limit):
                 root, project, c, args = self.new_case(limit)
                 view = c.begin(**args)
@@ -51,42 +51,46 @@ class DevelopmentPolicyLimitTests(unittest.TestCase):
                 self.assertEqual(c.attach(view['stage_id'], native)['phase'], 'running')
                 self.assertEqual(json.loads(c.path.read_text())['policy']['max_dispatches'], limit)
 
-    def test_twelve_and_non_integer_limits_fail_before_state_creation(self):
-        for value in (12, 1, 0, -1, True, False, 11.0, '11', None):
+    def test_fifteen_and_non_integer_limits_fail_before_state_creation(self):
+        for value in (15, 1, 0, -1, True, False, 14.0, '14', None):
             with self.subTest(value=value):
                 _, _, c, args = self.new_case(value)
                 with self.assertRaises(ValueError): c.begin(**args)
                 self.assertFalse(c.path.exists())
 
-    def test_new_supported_value_does_not_change_existing_eight_admission(self):
-        root, project, c, args = self.new_case(8)
-        view = c.begin(**args); before = c.path.read_bytes()
-        policy = json.loads((project/dw.POLICY).read_text()); policy['max_dispatches'] = 11
-        (project/dw.POLICY).write_text(json.dumps(policy))
-        self.assertEqual(c.begin(**args)['stage_id'], view['stage_id'])
-        self.assertEqual(c.path.read_bytes(), before)
-        native = self.reserve(root, c, view)
-        self.install_synthetic_guard(project, native, 8)
-        self.assertEqual(c.attach(view['stage_id'], native)['phase'], 'running')
-        self.assertEqual(json.loads(c.path.read_text())['policy']['max_dispatches'], 8)
+    def test_new_supported_value_does_not_change_existing_eight_or_eleven_admission(self):
+        for accepted in (8, 11):
+            with self.subTest(accepted=accepted):
+                root, project, c, args = self.new_case(accepted)
+                view = c.begin(**args); before = c.path.read_bytes()
+                policy = json.loads((project/dw.POLICY).read_text()); policy['max_dispatches'] = 14
+                (project/dw.POLICY).write_text(json.dumps(policy))
+                self.assertEqual(c.begin(**args)['stage_id'], view['stage_id'])
+                self.assertEqual(c.path.read_bytes(), before)
+                native = self.reserve(root, c, view)
+                self.install_synthetic_guard(project, native, accepted)
+                self.assertEqual(c.attach(view['stage_id'], native)['phase'], 'running')
+                self.assertEqual(json.loads(c.path.read_text())['policy']['max_dispatches'], accepted)
 
     def test_supported_limit_does_not_waive_exact_guard_total_or_concurrency(self):
-        root, project, c, args = self.new_case(11)
-        view = c.begin(**args); native = self.reserve(root, c, view)
-        ledger = self.install_synthetic_guard(project, native, 10)
-        before = c.path.read_bytes()
-        with self.assertRaisesRegex(ValueError, 'orca_registered_guard_usage_binding_required'):
-            c.attach(view['stage_id'], native)
-        self.assertEqual(c.path.read_bytes(), before)
-        data = ledger.read(); data['requests']['request-example'] = dict(max_active_workers=2, max_dispatches_per_request=11); ledger.write(data)
-        with self.assertRaisesRegex(ValueError, 'orca_registered_guard_usage_binding_required'):
-            c.attach(view['stage_id'], native)
-        self.assertEqual(c.path.read_bytes(), before)
-        data['requests']['request-example']['max_active_workers'] = 1; ledger.write(data)
-        self.assertEqual(c.attach(view['stage_id'], native)['phase'], 'running')
+        for limit in (11, 14):
+            with self.subTest(limit=limit):
+                root, project, c, args = self.new_case(limit)
+                view = c.begin(**args); native = self.reserve(root, c, view)
+                ledger = self.install_synthetic_guard(project, native, limit - 1)
+                before = c.path.read_bytes()
+                with self.assertRaisesRegex(ValueError, 'orca_registered_guard_usage_binding_required'):
+                    c.attach(view['stage_id'], native)
+                self.assertEqual(c.path.read_bytes(), before)
+                data = ledger.read(); data['requests']['request-example'] = dict(max_active_workers=2, max_dispatches_per_request=limit); ledger.write(data)
+                with self.assertRaisesRegex(ValueError, 'orca_registered_guard_usage_binding_required'):
+                    c.attach(view['stage_id'], native)
+                self.assertEqual(c.path.read_bytes(), before)
+                data['requests']['request-example']['max_active_workers'] = 1; ledger.write(data)
+                self.assertEqual(c.attach(view['stage_id'], native)['phase'], 'running')
 
     def test_fix_round_and_other_policy_fields_remain_strict(self):
-        original = dict(version=1, enabled=True, max_dispatches=11, max_fix_rounds=0)
+        original = dict(version=1, enabled=True, max_dispatches=14, max_fix_rounds=0)
         self.assertEqual(dw.policy(copy.deepcopy(original)), original)
         for delta in ({'max_fix_rounds':4}, {'max_fix_rounds':True}, {'enabled':1}, {'version':True}, {'extra':1}):
             with self.subTest(delta=delta), self.assertRaises(ValueError):

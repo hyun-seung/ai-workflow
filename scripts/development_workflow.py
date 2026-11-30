@@ -37,7 +37,7 @@ def policy(value):
     exact(value, 'version enabled max_dispatches max_fix_rounds')
     if (type(value['version']) is not int or value['version'] != POLICY_VERSION or
             type(value['enabled']) is not bool or type(value['max_dispatches']) is not int or
-            not 2 <= value['max_dispatches'] <= 11 or type(value['max_fix_rounds']) is not int or
+            not 2 <= value['max_dispatches'] <= 14 or type(value['max_fix_rounds']) is not int or
             not 0 <= value['max_fix_rounds'] <= 3):
         raise ValueError('invalid_policy')
     return value
