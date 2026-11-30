@@ -1,0 +1,121 @@
+# 제한된 작업 준비와 JSON 검사
+
+`scripts/work_brief.py`는 명시한 JSON 산출물의 필요한 부분과 준비 선언만 읽는 보조 도구다. 새 launcher·Controller gate·증거 보관 시스템이 아니며 작업 완료, 의미상 영향 범위, 실제 검사 수행이나 증거 진위를 판정하지 않는다. 원문 provider 세션/로그 처리, worker 호출, 네트워크, 파일 쓰기, 디렉터리 탐색은 하지 않는다.
+
+## 사용할 순서
+
+1. 새 요청은 예약 전에 원래 AC, 변경 경로, 영향받는 검사와 제외 이유를 정한다. 현재 Run의 동결된 의무를 축소하지 않는다. 전체 매트릭스 재검사는 변경·실패·새 불확실성이 요구할 때만 선택한다.
+2. 필요한 산출물 파일과 JSON pointer를 지정해 구조부터 본다. 큰 JSON 전체 출력, 같은 유효 자료의 반복 읽기와 다른 보고서에 증거 목록을 재귀적으로 복사하는 관행을 피한다.
+3. 각 검사를 `fresh / reuse / unverified`로 선언하고 정확한 증거 참조·snapshot·적용 범위를 기록한다. `plan`의 누락을 검토하되 원래 AC에 대한 사람/AI의 의미 판단과 독립 검토는 유지한다.
+4. 보존 목록은 `manifest`로 행 수·분류·증가량만 확인한다. 생성 증거 증가 신호가 있어도 기존 보존 의무를 자동 삭제·제외하지 않는다.
+
+## 공통 경계와 API
+
+입력당 최대 4 MiB, 중첩 container 최대 32단계, 객체 키를 포함한 JSON token 최대 150,000개다. UTF-8 정규 파일 하나만 지정하며 `manifest --prior`만 두 번째 파일을 허용한다. 최종 경로 요소의 symlink, 비정규 파일, 읽는 동안 확인된 metadata 변경, 중복 키, 비유한 숫자(지수 overflow 포함), 잘못된 JSON/UTF-8와 lone surrogate를 거부한다. 상위 디렉터리 symlink는 해결될 수 있으며 이 도구는 격리된 filesystem sandbox가 아니다. metadata 대조는 immutable snapshot이나 authenticity를 보장하지 않는다.
+
+stdout은 개행을 포함한 UTF-8 최대 8 KiB다. 결과가 넘치면 목록 끝 항목을 생략하고 `output_complete:false`, `omitted_output_items`에 수를 남긴다. 선택 내부의 키·값 생략은 각각 별도 표시한다. `output_complete:true`는 생성된 요약의 출력이 모두 실렸다는 뜻이며 원본 전체 내용·검증 완료를 뜻하지 않는다. 예상된 입력/옵션 오류는 stdout 없이 exit 2, stderr `work_brief: invalid_or_unsupported_input`이다. 경로·입력 값·traceback을 오류에 넣지 않는다. 유효한 선언의 gap은 exit 0과 `status:gaps`로 반환한다. 자동화는 exit 0을 완료로 해석하지 않는다. CLI 옵션 약어는 지원하지 않는다.
+
+표준 라이브러리만 사용한다. 기존 `native_record`의 중복 키/비유한 상수 거부 패턴을 독립된 작은 함수로 사용해 세션 수집기 import를 피한다. `context_input`은 문서 발췌용이고 `lifecycle_io`는 쓰기·수집 연결을 포함하므로 이 도구에 import하지 않는다.
+
+Python 호출은 `scripts`를 import 경로에 둔 뒤 `work_brief.run(command, path, **options)`를 사용한다. 반환값은 CLI와 동일하게 제한된 JSON 문자열이고 예상된 오류는 generic `ValueError`다. `command`는 `inspect / plan / manifest`, 옵션은 아래 CLI의 snake_case 이름이다. `inspect`의 반복 pointer만 `pointers=[...]`이며 `plan`에는 추가 옵션이 없다. 내부 data 함수 대신 이 파일 API를 사용해야 입력 한도가 적용된다. `python3 -B` 또는 호출 환경의 bytecode 비활성화를 사용하면 import cache 생성도 피할 수 있다.
+
+## inspect
+
+```sh
+python3 -B scripts/work_brief.py inspect artifacts/checks.json
+python3 -B scripts/work_brief.py inspect artifacts/checks.json --pointer /checks --pointer /status
+python3 -B scripts/work_brief.py inspect artifacts/checks.json --pointer /status --values --scalar-chars 80
+```
+
+기본은 root 구조만 출력한다. 객체는 type/count와 최대 8개 키 이름, 배열은 type/count이며 자식 값은 확장하지 않는다. scalar는 기본 type과 문자열 길이만 출력한다. `--keys`는 0..16, 키 이름은 64문자까지다. 키 이름 자체도 민감할 수 있으므로 공유 범위를 확인한다. 자동 비밀 탐지는 제공하지 않는다.
+
+값 선택에는 명시적인 `--pointer`와 `--values` 둘 다 필요하다. scalar preview는 문자열이며 `--scalar-chars`는 0..256(기본 128)이다. 잘린 문자 수를 표시하고 숫자도 텍스트 preview로 제한한다. Container는 `--values`를 줘도 요약만 한다.
+
+pointer는 RFC6901 문자열 형식으로 최대 16개, 각각 최대 1,024문자다. `''`는 root, `/a~1b/~0`는 키 `a/b` 아래 `~`다. 배열 index는 `0` 또는 선행 0 없는 양의 정수다. wildcard/재귀 선택이나 URI fragment pointer는 지원하지 않는다. `*`는 객체에서 실제 이름이 `*`인 키만 선택한다. 중복·잘못된 escape·없는 키/index·지나친 한도는 전체 요청을 거부하며 일부 선택만 성공한 것처럼 보고하지 않는다.
+
+## plan
+
+```sh
+python3 -B scripts/work_brief.py plan artifacts/preparation.json
+```
+
+최소 선언 예시(가상 경로·snapshot):
+
+```json
+{
+  "version": 1,
+  "snapshot": "revision-b",
+  "criteria": ["AC-01"],
+  "changed_paths": ["src/parser.py"],
+  "ui": false,
+  "checks": [{
+    "id": "parser-boundary",
+    "criteria": ["AC-01"],
+    "paths": ["src/parser.py"],
+    "scope": "입력 크기와 오류 응답",
+    "mode": "fresh",
+    "reason": "해당 입력 경계가 변경됨",
+    "evidence": [{"ref": "checks.json#/parser_boundary", "snapshot": "revision-b"}]
+  }]
+}
+```
+
+스키마는 위 필드와 아래 선택 필드만 받는다. `criteria`는 원래 AC ID의 비어 있지 않은 고유 목록, `changed_paths`는 고유 문자열 목록이다. 각 목록과 `checks`는 최대 128개, 문자열은 최대 1,024문자다. check의 `id`는 고유하고 `criteria`, `paths`, `scope`, `mode`는 필수다. `reason`, `evidence`, `applicability`, `claims_current`는 선택 필드이며 빠졌을 때 필요한 근거가 없으면 gap으로 남긴다. `evidence`는 최대 16개의 `{ref,snapshot}`이며 정확히 `파일명#RFC6901-pointer` 형식이다(`checks.json#`는 파일 root). 경로·참조·snapshot은 선언 문자열로 비교하고 열거나 해시·내용·존재 여부를 검증하지 않는다. source의 wildcard는 거부한다.
+
+- `fresh`: 현재 snapshot의 실제 관찰을 선언한다. 근거가 없거나 다른 snapshot이면 gap이다. 선언만으로 실행 사실을 인정하지 않는다.
+- `reuse`: 이유와 정확한 근거를 요구한다. 다른 snapshot이 하나라도 포함되면 범위와 한계를 설명하는 `applicability`가 필요하다. 이는 `historical_qualified_reuse_declared`로 표시한다. 과거 캡처를 현재라고 바꾸는 `claims_current:true`는 모순이다.
+- `unverified`: 항상 gap으로 표시하고 검증 범위 충족으로 세지 않는다. 아직 실행하지 않은 예정 검사는 이 모드로 기록한다.
+
+원래 AC/변경 경로에 지원되는 check가 없으면 coverage gap이다. 잘못된 참조·미검증 check를 단순히 매핑했다는 이유로 coverage로 세지 않는다. 출력 위치는 입력 목록의 0부터 시작하는 index로 표시하며 경로·이유·참조 원문을 반복 출력하지 않는다. 모든 선언의 형식이 갖춰져도 `no_declaration_gaps`일 뿐, `workflow_completion`, `semantic_impact`, `evidence_authenticity`는 항상 `not_assessed`다. 누락된 의존성, snapshot 문자열의 진위, 자연어 이유의 충분함을 자동으로 추론하지 않는다.
+
+### UI 선언
+
+`ui:true`이면 아래 `ui_readiness`를 추가한다. 기존 [엄격 UI 계약](development-workflow.md#프론트엔드-선행-계약-plan-v3)의 동결된 차원·viewport/theme/content/state, provenance, 실제 크기·확대 관찰, 독립 검증과 실기기 범위는 그대로 유지한다.
+
+```json
+{
+  "baseline": {"ref": "baseline.json#/image", "snapshot": "design-a"},
+  "data_contract": {
+    "status": "ready",
+    "evidence": {"ref": "contract.json#/states", "snapshot": "revision-b"}
+  },
+  "whole_screen": {
+    "check_id": "whole-screen-review",
+    "independent": true,
+    "after_corrections": true,
+    "normal_screen": true,
+    "capture_mode": "view_existing"
+  }
+}
+```
+
+`baseline`은 정확한 기준 참조, `data_contract`는 현재 snapshot의 준비 증거가 필요하다. 준비가 안 되었으면 `status:unverified`로 남긴다. `whole_screen.check_id`는 `checks`의 지원되는 현재 `fresh` 검토를 가리켜야 한다. 수정 후 전체 정상 화면의 독립 재검토를 필수로 유지하며 `capture_mode`는 `recapture / view_existing`으로 구분한다. 유효한 현재 캡처를 다시 보는 것과 새 캡처를 만드는 것은 다르다. 오래된 이미지 재사용 선언만으로 현재 전체 화면 검토를 대신하지 않는다. 도구는 실제 시각 품질이나 독립성을 인증하지 않는다.
+
+## manifest
+
+```sh
+python3 -B scripts/work_brief.py manifest artifacts/preservation.json
+python3 -B scripts/work_brief.py manifest artifacts/report.json --pointer /preservation --prior artifacts/prior.json --prior-pointer /preservation
+```
+
+선택한 값은 `{ "path": "evidence/screen.png", "sha256": "<64 hex characters>" }` 행의 목록이다. 최대 20,000행이며 중복 path·잘못된 행/해시·추가 필드는 거부한다. root 목록은 행당 5 token과 목록 자체 1 token이므로 20,000행은 100,001 token이다. wrapper와 선택되지 않은 다른 필드도 파일 전체의 150,000 token·4 MiB·깊이 32 한도에 함께 포함된다. 이 한도들은 모두 만족해야 하며 긴 path나 큰 wrapper가 있으면 행 수가 20,000 미만이어도 거부한다. prior 파일도 별도로 같은 한도를 적용한다. 한도를 풀거나 입력 일부만 잘라 요약하는 옵션은 없다. 이 artifact 한도는 provider 원본 세션 한도를 변경하지 않는다.
+
+path는 문자열로만 취급하고 실제 경로 정규화·파일 접근을 하지 않는다. 다른 표기의 동일 파일 여부는 알 수 없다. digest 선언 비교는 대소문자를 구분하지 않는다.
+
+총 행 수와 고정 범주별 수를 출력한다. 경로 segment가 `reports/evidence/artifacts/captures/screenshots`이면 `generated_evidence`가 우선이다. JSON metadata는 다음 이름 형태도 같은 범주로 분류한다: `receipt`/`receipts` 디렉터리(영문·숫자 label을 `-`/`_`로 붙인 `guard-receipts`, `receipts-v2`, `stop_receipts` 등 포함), `inspection`/`inspections` 아래 `snapshot.json` 또는 `snapshot-…json`/`snapshot_…json`, 바로 위 디렉터리가 `backend`/`review` 또는 같은 label 방식의 변형인 `report.json`. 이름 비교는 대소문자를 구분하지 않고 `\\`도 구분자로 취급한다. 예를 들어 `receipts/run.json`, `inspection/snapshot.json`, `backend/report.json`, `review/report.json`을 포함한다. 일반 `settings.json`, `backend/config.json`, `product/report.json` 등 모든 JSON을 생성 증거로 보지는 않는다.
+
+나머지는 확장자에 따라 `images/databases/source/documents/other`다. 이름 기반 heuristic이며 실제 생성 출처를 증명하지 않는다. 예전 목록을 명시하면 전체/범주 증감, 추가·제거 path 수와 바뀐 digest 선언 수를 비교한다. 모든 행은 계속 집계하며 전체 경로는 출력하지 않는다.
+
+생성 증거가 50% 이상(1개 이상)이거나 이전보다 늘면 보존 의무를 검토하라는 advisory를 낸다. 누적·재귀 목록 증가 가능성을 검토할 신호일 뿐 기존 의무를 삭제하거나 새 필터를 자동 적용하지 않는다. 해시 목록은 파일의 현재 내용·참조 유효성·immutability·쓰기 방지를 증명하지 않는다.
+
+## 검증과 비용 경계
+
+실패한 검사 원문을 보존하고 변경되거나 실패한 관련 검사만 재실행한다. 새로 수행한 distinct 검사와 상속한 근거·반복 실행 횟수를 구분한다. 기존 독립 기능 검토·전체 화면 품질 검토, 작성자/실행자/판정자 attribution과 개인정보 기준을 유지한다. 활성 계약과 현재 동결된 검증 의무를 이 요약으로 대체하지 않는다.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_work_brief.py' -v
+python3 -B scripts/workflow.py check --project .
+git diff --check
+```
+
+`execution_records`의 관측 event/item 수는 model-call 수가 아니다. 이 도구는 native usage source가 없을 때 `unavailable` 경계를 유지하며 토큰·모델 호출 수·절감량을 추정하거나 provider 로그를 해석하지 않는다. 요청한 native 기본값은 실제 모델/effort 관측이 아니며 미확인은 그대로 남긴다.

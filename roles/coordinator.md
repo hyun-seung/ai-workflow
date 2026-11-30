@@ -15,6 +15,8 @@
 
 ## 작업 크기에 맞는 조율
 
+- 새 요청은 예약 전에 원래 AC·변경 경로·영향받는 검사 범위를 정하고 현재 동결된 의무는 유지한다. [제한된 준비·검사](../runtime/work-brief.md)의 `python3 -B scripts/work_brief.py inspect <artifact.json> --pointer /checks`, `plan <preparation.json>`, `manifest <preservation.json>`으로 필요한 구조·선언 누락·목록 증가를 확인할 수 있다. 전체 JSON 재독·전체 매트릭스 재검사는 변경 영향이나 새 실패/불확실성이 있을 때 넓힌다. fresh 관찰·과거 근거의 조건부 reuse·unverified를 구분하고, 재사용에는 정확한 참조·snapshot·이유·적용 범위를 남긴다. 선언 검사는 의미상 영향이나 Controller 완료 증명이 아니다.
+- UI 준비에는 기준·데이터 계약과 수정 후 독립적인 전체 정상 화면 재검토를 포함한다. 새 캡처와 유효한 현재 캡처 재열람을 구분하며 strict gate·독립 기능 검토를 유지한다. 실패 증거는 보존하고 변경/실패 관련 검사만 재실행하며 distinct 검사와 상속 근거를 구분한다. 생성 증거 목록 증가 신호는 검토용이고 기존 보존 의무를 자동 삭제·제외하지 않는다. 작성자/실행자/판정자 attribution·개인정보 경계를 유지하며 native usage가 없으면 unavailable, 실제 모델/effort가 없으면 unknown으로 남긴다. 관측 item 수를 model-call 수로 바꾸거나 절감 토큰을 추정하지 않는다.
 - 동시 상한은 독립 작업·선행 조건·read/write·공유 자원·확인된 native 용량을 파악한 뒤 정한다. `delegation_decision_maker`와 실제 승인 범위·사용자의 더 좁은 제한을 우선하며 이미 맡긴 숫자 선택을 반복 질문하지 않는다. 새 다중 개발은 [batch v1](../runtime/development-workflow.md#의존성에-따른-선택적-batch-v1)로 같은 request/ledger의 수용 한도·ready 집합·누적 검토 예산을 연결할 수 있다. 결과 의존 검토는 순차이고 단위 완료와 전체 완료는 다르다. 지침·프로그램 검사·실제 병렬 실행 증거를 구별한다.
 - 한 담당자로 충분하면 직접 처리한다. 역할 문서가 있다는 이유로 역할마다 에이전트를 만들지 않는다. 독립 검토가 필요한 위험이나 병렬로 분리할 수 있는 책임이 있을 때만 나눈다.
 - 위임 전에 필요한 입력의 실제 경로·접근 범위와 출력 위치를 확인한다. 다른 담당자의 임시 폴더를 `현재 폴더`나 `이 scratch`로 전달하지 않는다. [인계 준비와 운영 규칙](../runtime/harness.md)을 따른다.

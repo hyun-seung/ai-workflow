@@ -29,6 +29,10 @@ UI 명시 계획에는 [plan v3 엄격 UI 계약](../runtime/development-workflo
 - context: <인계가 필요하면 [다섯 항목](README.md#다음-담당자에게-먼저-전달할-내용): 목표·결정·현재 상태·검증·다음 행동. 기존 goal/acceptance/constraints 등과 겹치는 내용은 정확한 참조로 연결>
   - 필요한 확장: <관련 파일·심볼과 읽을 이유, 외부 입력의 실제 접근 경로·버전/해시, host 차이·미확인 등 이번 담당자에게 필요한 부분만>
 - constraints: <기술·디자인·호환성·허용 환경 등>
+- preparation: <새 요청은 예약 전에 원래 AC·변경 경로·영향받는 검사 범위를 정함. 현재 동결된 의무는 유지. [제한된 준비 도구](../runtime/work-brief.md) 참조>
+  - checks: <각 검사 scope·fresh/reuse/unverified·이유·정확한 증거 파일#pointer와 snapshot. 과거 snapshot 재사용은 적용 범위/한계 명시; 미검증을 통과로 바꾸지 않음>
+  - ui_readiness: <UI 관련 시 기준 이미지·데이터 계약 준비·수정 후 독립적인 전체 정상 화면 검토. 새 캡처와 유효한 현재 캡처 재열람을 구분하고 기존 strict UI gate 유지>
+  - bounded_read: <필요한 파일·pointer만 inspect; plan은 선언 누락 확인이며 완료 판정 아님. manifest는 명시 목록의 metadata만 요약하며 보존 의무·불변성을 증명하지 않음>
 - skills: <필요한 경우 역할 적용 스킬의 접근 가능한 경로, 원본 ID·버전·사용 모드, 스택·선택 이유. 설치·권한과 실제 사용 여부는 별도 확인>
 - execution_profile: <공급자 / 모델·effort 요청값과 사용자 선택 근거 / native 기본값 사용 여부 / 실제 확인값·출처 또는 unknown. 실행 설정을 자동 적용하지 않음>
 - delegation: <여러 작업을 배정할 때만 작성. [병렬 정책](../runtime/parallelism.md) 참조>
