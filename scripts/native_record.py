@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 
@@ -23,6 +24,12 @@ FIELDS = ("reviewer", "approval_policy", "model", "effort", "sandbox_mode")
 TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens",
           "reasoning_output_tokens", "total_tokens")
 PREAMBLE = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker."
+
+
+class PrivateArgumentParser(argparse.ArgumentParser):
+    """Expected input errors must never echo potentially private arguments."""
+    def error(self, message):
+        self.exit(2, 'Invalid command arguments.\n')
 
 
 def identifier(value):
@@ -58,6 +65,21 @@ def reject_constant(_):
     raise ValueError("nonfinite_json")
 
 
+def bounded_json_depth(raw, maximum=64):
+    depth = 0
+    quoted = escaped = False
+    for byte in raw:
+        if quoted:
+            if escaped: escaped = False
+            elif byte == 92: escaped = True
+            elif byte == 34: quoted = False
+        elif byte == 34: quoted = True
+        elif byte in (91, 123):
+            depth += 1
+            if depth > maximum: raise ValueError('json_depth_limit')
+        elif byte in (93, 125): depth -= 1
+
+
 def message_routing(payload):
     """Keep missing routing distinct from explicit malformed routing."""
     key = 'internal_chat_message_metadata_passthrough'
@@ -87,15 +109,62 @@ def assignment(payload):
     text = "\n".join(parts)
     if not text.startswith(PREAMBLE + "\n"):
         return None
-    header, separator, _ = text.partition("=== TASK ===")
+    match = re.search(r'^=== TASK ===\s*$', text, re.M)
+    header, separator = (text[:match.start()], True) if match else (text, False)
     if not separator or len(header) > 16384:
         raise ValueError("unsupported_assignment_header")
     tasks = re.findall(r"^Your task ID is: (" + ID + r")$", header, re.M)
     sessions = re.findall(r"^Your Orca session ID is: (" + ID + r")$", header, re.M)
-    dispatches = set(re.findall(r"--dispatch-id (" + ID + r")(?![A-Za-z0-9_.:-])", header))
-    command_tasks = set(re.findall(r"--task-id (" + ID + r")(?![A-Za-z0-9_.:-])", header))
-    if len(tasks) != 1 or len(sessions) != 1 or len(dispatches) != 1 or command_tasks != set(tasks):
+    if (len(tasks) != 1 or len(sessions) != 1 or header.count('=== CLI COMMANDS ===') != 1 or
+            header.count('Your task ID is:') != 1 or header.count('Your Orca session ID is:') != 1):
         raise ValueError("ambiguous_assignment_header")
+    commands = header.split('=== CLI COMMANDS ===')[1].split('=== AFTER YOU SEND worker_done ===')[0]
+    bindings = []
+    for line in commands.splitlines():
+        line = line.strip()
+        if line.startswith('--'):
+            raise ValueError('unsupported_assignment_header')
+        if not line.startswith('orca orchestration '):
+            continue
+        try:
+            argv = shlex.split(line)
+        except ValueError:
+            raise ValueError('unsupported_assignment_header') from None
+        if len(argv) < 3 or argv[2] not in ('ask', 'send', 'task-update'):
+            raise ValueError('unsupported_assignment_header')
+        # Generated options each consume exactly one value. In particular, a
+        # quoted body/question equal to an option name is data, never a flag.
+        supported = {
+            'send': {'--from', '--type', '--subject', '--body', '--task-id',
+                     '--dispatch-id', '--outcome', '--files-modified', '--report-path'},
+            'ask': {'--from', '--question'},
+            'task-update': {'--from', '--note'},
+        }[argv[2]]
+        values = {}
+        index = 3
+        while index < len(argv):
+            option = argv[index]
+            if option not in supported or option in values or index + 1 >= len(argv):
+                raise ValueError('unsupported_assignment_header')
+            values[option] = argv[index + 1]
+            index += 2
+        for option in ('--task-id', '--dispatch-id', '--from'):
+            if option in values:
+                identifier(values[option])
+        if '--from' in values and values['--from'] != sessions[0]:
+            raise ValueError('ambiguous_assignment_header')
+        if argv[2] == 'send':
+            if not {'--task-id', '--dispatch-id'} <= values.keys() or values['--task-id'] != tasks[0]:
+                raise ValueError('ambiguous_assignment_header')
+            if ('--type' in values and values['--type'] not in ('escalation', 'worker_done') or
+                    '--outcome' in values and values['--outcome'] not in ('succeeded', 'failed')):
+                raise ValueError('unsupported_assignment_header')
+            bindings.append(values['--dispatch-id'])
+        elif set(values) != supported:
+            raise ValueError('unsupported_assignment_header')
+    dispatches = set(bindings)
+    if len(dispatches) != 1:
+        raise ValueError('ambiguous_assignment_header')
     return {"task_id": tasks[0], "dispatch_id": dispatches.pop(), "orca_session_id": sessions[0]}
 
 
@@ -208,6 +277,7 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
             if not raw.strip():
                 continue
             try:
+                bounded_json_depth(raw)
                 row = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
             except (ValueError, UnicodeError, RecursionError):
                 raise ValueError(f"invalid_json_line_{n}") from None
@@ -387,7 +457,7 @@ def write_record(record, output, project, archived_project=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = PrivateArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("project", "session-file", "session-id", "task-id", "dispatch-id", "output"):
         parser.add_argument("--" + name, required=True)
     for field in FIELDS:

@@ -54,6 +54,8 @@ def parse(raw):
 
 
 def compare(manifest, loader):
+    if isinstance(manifest, dict) and manifest.get('version') == 3:
+        return compare_before_after(manifest, loader)
     required = {'version', 'case_id', 'criteria', 'direct', 'routed'}
     obj(manifest, required | {'rate_card'}, 'comparison')
     version = manifest.get('version')
@@ -149,6 +151,45 @@ def compare(manifest, loader):
                              ['decision_uses_tokens_only', 'timing_boundaries_and_rate_applicability_are_caller_declarations',
                               'token_rate_estimate_is_not_verified_billing', 'no_exchange_taxes_subscription_or_other_fees']),
                 **({'decision_basis': 'tokens_with_quality_and_coverage'} if version == 2 else {}))
+
+
+def compare_before_after(manifest, loader):
+    """v3 names experimental arms explicitly; all accounting stays in v1."""
+    keys = {'version', 'case_id', 'criteria', 'conditions', 'baseline', 'candidate'}
+    obj(manifest, keys, 'before_after_comparison')
+    if set(manifest) != keys or type(manifest['version']) is not int:
+        raise ValueError('invalid_before_after_fields')
+    conditions = parse(reference(manifest['conditions'], loader))
+    required = {'scope', 'input', 'model_effort', 'cache_order', 'workflow_revision', 'known_differences'}
+    obj(conditions, required, 'comparison_conditions')
+    if set(conditions) != required or any(not isinstance(v, str) or not v.strip() for v in conditions.values()):
+        raise ValueError('explicit_comparison_conditions_required')
+    adapted = dict(version=1, case_id=manifest['case_id'], criteria=manifest['criteria'],
+                   direct=manifest['baseline'], routed=manifest['candidate'])
+    # v3 permits routing to be outside both explicitly declared experimental scopes.
+    candidate = dict(adapted['routed'])
+    coverage = dict(candidate.get('coverage', {}))
+    routing_na = coverage.get('routing') == 'not_applicable'
+    if routing_na:
+        coverage['routing'] = 'included'
+        candidate['coverage'] = coverage
+        adapted['routed'] = candidate
+    result = compare(adapted, loader)
+    sides = dict(baseline=result['sides']['direct'], candidate=result['sides']['routed'])
+    complete = all(s['declared_coverage_complete'] and s['measured_tokens'] is not None and
+                   all(v is not None for v in s['measured_tokens'].values()) for s in sides.values())
+    delta = result['routed_minus_direct_tokens'] if complete else None
+    baseline = sides['baseline']['measured_tokens']
+    percentage = 100 * delta / baseline['total_tokens'] if delta is not None and baseline['total_tokens'] else None
+    decision = result['decision']
+    if not complete and decision != 'quality_not_met':
+        decision = 'incomplete_measurement'
+    return dict(version=3, case_id=manifest['case_id'], criteria_sha256=result['criteria_sha256'],
+                conditions_sha256=manifest['conditions']['sha256'], sides=sides,
+                candidate_minus_baseline_tokens=delta, candidate_minus_baseline_percent=percentage,
+                decision=decision, automation_allowed=False,
+                limitations=result['limitations'] + ['conditions_are_unauthenticated_declarations',
+                    'single_pair_does_not_establish_causality_or_general_savings', 'worker_scope_is_not_whole_task_cost'])
 
 
 def main(argv=None):

@@ -1,6 +1,31 @@
 # 직접 처리와 라우팅의 측정 비교
 
-상태: 기존 native 측정 파일을 읽는 단일 비교 쌍 도구와 가상 자료 검사 구현. v1의 토큰 비교를 유지하고 v2에 [명시 시간·단가 추정](routing-metrics.md)을 선택적으로 연결했다. 실제 직접 처리/라우팅의 짝지은 기록·사용자 또는 독립 품질 평가·절감 효과는 아직 없다. 이 단계가 새 모델·worker 실행이나 자동화 확대를 허용하지 않는다.
+## 명시적인 before/after v3
+
+기존 v1/v2 기본 동작과 출력은 유지한다. 같은 `compare_routing.py --project /example/project --manifest /example/private/comparison.json`에서 `version:3`을 명시하면 baseline/candidate를 비교한다. 별도 카운터 엔진 없이 기존 validate_usage, 해시 reference, 물리 구간 중복/겹침 검사와 품질 gate를 재사용한다.
+
+manifest의 정확한 필드는 `version, case_id, criteria, conditions, baseline, candidate`다. 모든 reference는 `{"path":"/example/private/artifact.json","sha256":"64자리 소문자 hex"}`이며 실제 파일 바이트와 일치해야 한다. criteria는 **실행 전 동결한 공통 기준 파일 하나**다. conditions는 다음 정확한 JSON 필드를 가진 비어 있지 않은 문자열 선언이다.
+
+```json
+{"scope":"both: backend worker only, same included phases",
+ "input":"same frozen input artifact hash and task requirements",
+ "model_effort":"both declared example-model/low; compare observed contexts separately",
+ "cache_order":"baseline first, candidate second; warm cache not controlled",
+ "workflow_revision":"baseline revision-A, candidate revision-B",
+ "known_differences":"workflow and run order differ; no causal attribution"}
+```
+
+baseline/candidate 각각은 기존 side와 동일한 `request_id, measurements, coverage, quality`만 받는다. measurements는 기존 native 메타데이터 reference 목록이다. coverage는 routing/selection/processing/handoff/integration/verification/rework/reporting 모두를 included/not_applicable/missing으로 명시한다. processing은 필수이며 v3의 routing은 두 scope 밖이면 not_applicable일 수 있다. quality는 `status:pass|fail|unverified`, `reviewer:self|independent|user`, `evidence:reference`다. 공통 scope가 실제로 호환되는지 판단하고 차이는 conditions에 기록한다. 선언과 해시는 collector 인증·조건 동일성 증명이 아니다.
+
+출력 `sides.baseline/candidate.measured_tokens`는 input_tokens/output_tokens/cached_input_tokens/reasoning_output_tokens/total_tokens를 각각 보존한다. 캐시·추론은 부분집합이며 합계에 더하지 않는다. `candidate_minus_baseline_tokens`는 산술 차이, `candidate_minus_baseline_percent`는 차이/기준 합계×100이며 음수는 관측 감소다. 필수 phase·카운터가 하나라도 없으면 둘 다 null, 기준 합계 0이면 percentage만 null이다. 품질 실패/미검토는 성공한 절감으로 판정하지 않는다. 한 쌍은 반복 평가 후보일 뿐 인과성·일반 절감·구독 요금 근거가 아니다.
+
+운영 순서: 범위·입력·기준·조건을 동결하고 서로 겹치지 않는 **독립된 두 native 실행**을 등록한다. 각각 native 종료 후 [명시 source 캡처](native-record.md)를 수행하고 [기존 trace import/replay](trace-usage.md)를 명시적으로 실행한다. 측정 상태와 정확한 physical key/구간을 검토한 뒤 reference를 작성하고 비교한다. 누락 phase는 missing으로 보고한다. worker-only 실험과 실제 전체 작업·조율자·승인 검토자의 비용은 구분한다. 과거 한 턴의 브라우저 A/B 시간은 두 token interval로 소급 구성하지 않는다. 미지원 앱/공급자는 unavailable이며 byte 추정·도구별 토큰 배분·전체 Mac 자동 수집은 없다.
+
+수집 범위가 완전한 비교에서 품질 `fail`은 `quality_not_met`, 미확인 또는 자체 평가만 있는 경우는 `needs_quality_review`다. 수치가 줄어도 두 상태를 성공한 절감으로 보고하지 않는다. 캐시 입력을 뺀 입력량도 함께 확인한다. 합계 토큰의 감소와 캐시 제외 입력의 증가는 동시에 일어날 수 있으며, 이를 비용 절감으로 단정하지 않는다.
+
+실제 저장 UI 증거를 전체 반복 열람하는 방식과 기준·변경 없음 근거를 재사용하는 방식의 두 fresh worker를 측정·수입·비교했다. 합계 감소가 관측됐지만 첫 실행의 이미지 뷰어 미확인으로 `needs_quality_review`를 유지했다. 한 쌍의 순서·캐시와 재시도 영향이 통제되지 않아 절감 효과는 미확정이다. 이는 저장 증거 재검토이며 실제 브라우저 렌더링·기기·전체 포탈 업무 비교가 아니다.
+
+상태: 기존 native 측정 파일을 읽는 비교 도구와 가상 자료 검사, 위 제한된 v3 실제 관측까지 확인했다. v1의 토큰 비교를 유지하고 v2에 [명시 시간·단가 추정](routing-metrics.md)을 선택적으로 연결했다. 실제 직접 처리/라우팅의 짝지은 품질 평가와 반복 절감 검증은 남아 있다. 이 단계가 새 모델·worker 실행이나 자동화 확대를 허용하지 않는다.
 
 `scripts/compare_routing.py`는 두 실행의 **같은 완료 기준·명시한 수집 범위·품질 판정·중복 없는 측정 토큰**을 대조한다. 기존 [worker 기록](native-record.md), [조율자 턴 기록](coordinator-usage.md), [측정 검증과 물리 구간 검사](trace-usage.md)를 재사용한다. DB·원본·설정에 쓰거나 모델·네트워크·worker를 호출하지 않는다. 비교 도구를 매 요청의 라우팅 경로에 넣지 않는다.
 

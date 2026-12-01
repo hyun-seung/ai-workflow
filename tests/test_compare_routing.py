@@ -58,6 +58,58 @@ class ComparisonTests(unittest.TestCase):
         self.assertIsNone(result['monetary_cost_comparison'])
         self.assertEqual(self.manifest, before)
 
+    def v3(self):
+        conditions = dict(scope='worker only; same phases', input='frozen input artifact',
+            model_effort='same declared model and low effort', cache_order='baseline first; warm cache unknown',
+            workflow_revision='frozen fictional revisions A and B', known_differences='order and workflow; no causal claim')
+        self.manifest = dict(version=3, case_id='case_example', criteria=self.criteria,
+            conditions=self.artifact('conditions', json.dumps(conditions).encode()),
+            baseline=self.manifest['direct'], candidate=self.manifest['routed'])
+
+    def test_v3_named_sides_separate_counters_and_guarded_percentage(self):
+        self.v3(); result = self.compare()
+        self.assertEqual(result['candidate_minus_baseline_tokens'], -60)
+        self.assertEqual(result['candidate_minus_baseline_percent'], -50)
+        self.assertEqual(result['sides']['baseline']['measured_tokens']['cached_input_tokens'], 30)
+        zero = self.record('direct', 0, 0)
+        zero['dispatch_usage']['increments'] = []
+        self.manifest['baseline']['measurements'] = [self.artifact('zero', json.dumps(zero).encode())]
+        self.assertIsNone(self.compare()['candidate_minus_baseline_percent'])
+
+    def test_v3_missing_conditions_quality_and_missing_phases(self):
+        self.v3(); ref = self.manifest.pop('conditions')
+        with self.assertRaises(ValueError): self.compare()
+        self.manifest['conditions'] = ref
+        self.manifest['candidate']['quality']['status'] = 'fail'
+        self.assertEqual(self.compare()['decision'], 'quality_not_met')
+        self.manifest['candidate']['quality']['status'] = 'pass'
+        self.manifest['candidate']['coverage']['reporting'] = 'missing'
+        self.assertIsNone(self.compare()['candidate_minus_baseline_tokens'])
+
+    def test_v3_missing_subset_counter_blocks_complete_claim(self):
+        self.v3(); record = self.record('direct', 100, 20)
+        usage = record['dispatch_usage']
+        for values in (usage['measurements'], usage['final']['values'], usage['increments'][0]['values']):
+            values['cached_input_tokens'] = None
+        self.manifest['baseline']['measurements'] = [self.artifact('unknown', json.dumps(record).encode())]
+        self.assertEqual(self.compare()['decision'], 'incomplete_measurement')
+        self.assertIsNone(self.compare()['candidate_minus_baseline_percent'])
+
+    def test_v3_actual_cli_private_hashed_artifacts(self):
+        self.v3()
+        self.test_cli_reads_only_private_references_and_does_not_modify_them()
+
+    def test_v3_cross_side_physical_conflict_and_conditions_hash(self):
+        self.v3()
+        ref = self.manifest['conditions']
+        self.files[ref['path']] += b' '
+        with self.assertRaisesRegex(ValueError, 'hash_changed'): self.compare()
+        self.files[ref['path']] = self.files[ref['path']].rstrip()
+        record = self.record('direct', 100, 20)
+        record['dispatch_usage']['request_id'] = 'routed'
+        self.manifest['candidate']['measurements'] = [self.artifact('shared-v3', json.dumps(record).encode())]
+        with self.assertRaises(ValueError): self.compare()
+
     def test_cached_and_reasoning_details_are_not_added_twice(self):
         result = self.compare()['sides']['direct']['measured_tokens']
         self.assertEqual(result['total_tokens'], 120)
@@ -198,7 +250,8 @@ class ComparisonTests(unittest.TestCase):
             command = [sys.executable, str(ROOT / 'scripts/compare_routing.py'), '--project', str(project), '--manifest', str(path)]
             result = subprocess.run(command, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)['routed_minus_direct_tokens'], -60)
+            key = 'candidate_minus_baseline_tokens' if manifest['version'] == 3 else 'routed_minus_direct_tokens'
+            self.assertEqual(json.loads(result.stdout)[key], -60)
             self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in private.iterdir()}, before)
             path.chmod(0o644)
             result = subprocess.run(command, capture_output=True)

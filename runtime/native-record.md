@@ -1,5 +1,31 @@
 # Orca·Codex 실행 메타데이터 확인
 
+## 명시한 종료 worker의 source 조회와 캡처
+
+`capture_native_usage.py`는 이미 완료된 **로컬 Orca 구조화 Codex worker 한 개**에만 사용한다. Python API는 `capture(*, project, request_id, role, task_id, dispatch_id, provider_session, codex_binary, codex_home, orca_cli, output, timeout=60)`이며 stdlib만 사용한다. 다음은 가상 경로·ID다.
+
+```sh
+python3 scripts/capture_native_usage.py \
+  --project /example/project --request-id request_example --role backend \
+  --task-id task_example --dispatch-id ctx_example --provider-session session_example \
+  --codex-binary /example/bin/codex --codex-home /example/private/codex-home \
+  --orca-cli /example/bin/orca --output /example/private/records/worker.json --timeout 60
+```
+
+실제 절대 경로와 정확한 식별자를 호출자가 선택한다. 실행 파일·home·project·source의 symlink는 미지원이며 home은 현재 소유자 전용 디렉터리여야 한다. source는 선택 home 아래여야 한다. 출력은 기존 비공개 경로 검사와 exclusive 0600 생성을 사용한다. 기존 출력·원본·DB·ledger·hook·정책을 수정하지 않는다. 실패 stdout/stderr에는 경로·예외 원문을 내보내지 않는다. 종료 0은 메타데이터 저장 성공이며 사용량 측정 성공은 별도로 `status`와 저장 파일의 `dispatch_usage`를 확인한다. 실패는 종료 2다.
+
+공식 `orca orchestration worker-show --dispatch ID --full --environment local --json`의 정확한 task/dispatch와 `lifecycle_io.exited`로 native 종료를 확인한다. 그 다음 유한 `codex app-server --listen stdio://` 자식에 [공식 stdio 프로토콜](https://learn.chatgpt.com/docs/app-server)의 `initialize`, `initialized`, `thread/read`(`threadId` 정확히 지정, `includeTurns=false`)만 보낸다. 목록 탐색·resume/start/fork·모델 실행·socket listener는 없다. 응답의 home·thread ID/cwd/source/originator와 원본의 session_meta를 모두 검사한다. `notLoaded`만으로 종료를 인정하지 않으며 API의 model/effort는 턴 실행 telemetry가 아니다.
+
+총 실행 제한은 기본 60초, 최대 120초이며 정리에는 소유 자식당 최대 2초가 추가될 수 있다. 각 프로세스 stdout+stderr 합계는 8 MiB, JSON 깊이는 64다. 원본은 기존 128 MiB/행 8 MiB 한도를 그대로 적용한다. 오류 시 생성한 자식만 종료·회수한다. notification payload·preview·메시지·도구·추론 원문은 결과에 저장하지 않는다. 필요한 source 해시·행 경계와 worker-show 해시만 provenance로 남기며 임시 worker-show 파일은 제거한다.
+
+원본 읽기는 명시적 `native_record.inspect_session`의 기존 semantics다. 원본 mode 0644를 자동 chmod하거나 복사하지 않는다. 이는 `completion_sources`/`source_preflight`의 owner-only 입력 규칙을 완화하거나 우회하는 Stop 수집기가 아니다. 자동 completion collector·가짜 Stop에 연결하지 않는다. 미지원 앱/공급자·RPC·경로·불명확한 종료는 unavailable이다. 여러 턴/불완전 카운터는 기존 parser가 partial/unavailable로 보존하므로 측정 성공으로 승격하지 않는다.
+
+현대 생성 헤더는 CLI COMMANDS 영역의 실제 `orca orchestration ask/send/task-update` 줄만 읽는다. 설명 문장에 등장하는 옵션은 바인딩하지 않는다. 기존 단순 send 헤더도 유지하며 실제 send의 task/dispatch/from 충돌·중복 선언·잘린 명령과 task 본문 위장은 거부한다.
+
+일부 Orca 계정은 home의 `sessions`를 다른 실제 폴더로 연결한다. 공식 응답이 이 경로를 반환하면 새 캡처 명령은 symlink 미지원으로 실패한다. 자동 연결은 미지원으로 남기고, 운영자가 공식 응답의 정확한 원본·canonical 경로·provider ID와 native 종료를 대조한 경우 아래 기존 `native_record.py --session-file` 명시 경로를 사용할 수 있다. 원본 탐색·복사·권한 변경 없이 선택한 파일 하나만 읽는 절차이며, alias와 실제 source root를 명시적으로 묶는 자동 연결은 후속 작업이다.
+
+실제 종료 worker에서 이 명시 경로의 토큰 측정, 비공개 DB 사본/실제 수입과 replay의 중복 방지 및 기존 기록 보존을 확인했다. 관련 최종 45개 검사와 독립 재검토 20개 방법을 통과했으며 전체 회귀의 새 통과를 주장하지 않는다. 새 자동 명령의 합성 검사, 실제 명시 수집, genuine Stop 자동 수집의 성공 여부를 구분한다. 원본 읽기·수입 성공만으로 누락된 Stop을 받은 것으로 바꾸지 않는다.
+
 `scripts/native_record.py`는 **명시한 로컬 세션 파일 한 개**에서 작업 배정·실제 승인 모드·모델·effort·누적 사용량과 확인 가능한 배정별 사용량을 비공개 JSON으로 기록한다. 선택적으로 Orca의 `worker-show --full --json` snapshot을 대조해 원래 시작 요청값도 기록한다. 새 에이전트 실행, 권한 설정 변경, 전체 세션 폴더 탐색, 실시간 구독은 하지 않는다.
 
 ## 입력과 실행
@@ -88,6 +114,6 @@ python3 -m unittest discover -s tests -p test_dispatch_usage.py -v
 
 가상 기록으로 연결 불일치·자동 검토 세션 제외·모드 변경·미측정·누적 중복·후속 배정·개인정보 제외·비공개 저장과 CLI 반환 코드를 검사한다. Codex CLI 0.167.0의 보존된 실제 기록에서 대신 승인 적용과 과거 사용자 승인 불일치도 재현했고, Orca 1.4.256의 해당 종료 worker snapshot으로 시작 요청값 연결을 확인했다. 새로운 버전이나 다음 실제 위임의 형식은 다시 확인해야 한다.
 
-보존된 실제 기록에서는 첫 배정·같은 세션의 후속 배정을 원본 누적 구간과 대조했고, 종료 worker의 [완료 처리기](completion.md) 호출·재호출로 저장과 replay를 확인했다. 이 수집기의 자체 회귀와 구간 대조이며 독립 검토자의 판정은 아니다. 전역 hook, 새 세션 경로의 공식 조회, native 공통 어댑터는 남아 있다. 결과는 trace bundle 자체가 아니므로 `import-usage` 연결기를 사용한다. 상세 우선순위는 [개선 목록](harness-roadmap.md)을 따른다.
+보존된 실제 기록에서는 첫 배정·같은 세션의 후속 배정을 원본 누적 구간과 대조했고, 종료 worker의 [완료 처리기](completion.md) 호출·재호출로 저장과 replay를 확인했다. 이 기존 관측의 자체 회귀와 구간 대조는 위 신규 명령의 독립 재검토와 별도 근거다. 새 명시 캡처는 공식 경로 조회를 연결하지만 계정 alias 지원, 전역 hook과 다른 공급자의 native 어댑터는 남아 있다. 결과는 trace bundle 자체가 아니므로 `import-usage` 연결기를 사용한다. 상세 우선순위는 [개선 목록](harness-roadmap.md)을 따른다.
 
 optional worker snapshot의 요청값과 `launch_effective` 및 턴 컨텍스트 관측의 구분·화면 연결은 [프로필 가이드](execution-profiles.md)를 따른다. 효과 단계가 없는 오래된 snapshot은 unavailable이다.

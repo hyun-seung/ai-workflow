@@ -79,6 +79,90 @@ class NativeRecordTests(unittest.TestCase):
         self.assertFalse(result['live_state_verified'])
         self.assertFalse(result['task_acceptance_evaluated'])
 
+    def test_modern_generated_prose_is_not_a_command(self):
+        text = self.rows[2]['payload']['content'][0]['text']
+        text = text.replace('=== CLI COMMANDS ===', '# Add --files-modified only with real values; do not pass --task-id and --dispatch-id here.\n=== CLI COMMANDS ===')
+        text = text.replace('orca orchestration send', 'orca orchestration send --from orca_session_id:example --type worker_done --body "<three sentences>"')
+        self.rows[2]['payload']['content'][0]['text'] = text
+        self.save()
+        self.assertEqual(self.inspect()['binding']['dispatch_id'], 'ctx_example')
+
+    def test_conflicting_commands_duplicate_and_truncated_headers(self):
+        original = self.rows[2]['payload']['content'][0]['text']
+        for extra in ('orca orchestration send --task-id task_example --dispatch-id other',
+                      'orca orchestration send --from wrong --task-id task_example --dispatch-id ctx_example',
+                      'Your task ID is: task_example', 'Your Orca session ID is: bad value',
+                      'orca orchestration send --task-id task_example --dispatch-id'):
+            self.rows[2]['payload']['content'][0]['text'] = original.replace('=== TASK ===', extra + '\n=== TASK ===')
+            self.save()
+            with self.subTest(extra=extra), self.assertRaises(ValueError): self.inspect()
+
+    def command_payload(self, command):
+        payload = assigned()['payload']
+        text = payload['content'][0]['text']
+        payload['content'][0]['text'] = text.replace(
+            'orca orchestration send --task-id task_example --dispatch-id ctx_example', command)
+        return payload
+
+    def test_command_option_values_never_bind_assignment(self):
+        legacy = 'orca orchestration send --task-id task_example --dispatch-id ctx_example'
+        self.assertEqual(nr.assignment(self.command_payload(legacy))['dispatch_id'], 'ctx_example')
+        for option in ('--body', '--subject', '--report-path', '--files-modified'):
+            # A flag-shaped value neither creates nor duplicates a task option.
+            command = legacy + ' ' + option + ' "--task-id"'
+            with self.subTest(option=option):
+                self.assertEqual(nr.assignment(self.command_payload(command))['task_id'], 'task_example')
+        for option, value in (('--body', 'text'), ('--subject', 'subject'), ('--type', 'worker_done'),
+                              ('--outcome', 'succeeded'), ('--files-modified', 'fixture.py'),
+                              ('--report-path', '/example/private/report.json')):
+            for suffix in (option, option + ' ' + value + ' ' + option + ' ' + value):
+                with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                    nr.assignment(self.command_payload(legacy + ' ' + suffix))
+        for command in (
+                'orca orchestration send --body "--task-id" task_example --dispatch-id ctx_example',
+                'orca orchestration send --subject "--dispatch-id" ctx_example --task-id task_example',
+                legacy + ' --body', legacy + ' --body "text" --body "again"',
+                legacy + ' --subject', legacy + ' --unknown value', legacy + ' positional',
+                legacy + ' --type unsupported', legacy + ' --outcome unknown',
+                legacy + ' --body "unterminated', legacy + ' --task-id task_example'):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                nr.assignment(self.command_payload(command))
+
+    def test_modern_generated_commands_consume_all_supported_values(self):
+        commands = '\n'.join((
+            'orca orchestration ask --from orca_session_id:example --question "--task-id"',
+            'orca orchestration send --from orca_session_id:example --type escalation '
+            '--subject "Blocked: fixture" --body "--dispatch-id" --task-id task_example --dispatch-id ctx_example',
+            'orca orchestration send --from orca_session_id:example --type worker_done '
+            '--subject "Fixture done" --body "--task-id" --task-id task_example --dispatch-id ctx_example '
+            '--outcome succeeded --files-modified fictional.py --report-path /example/private/report.json',
+            'orca orchestration task-update --from orca_session_id:example --note "--from"'))
+        self.assertEqual(nr.assignment(self.command_payload(commands))['orca_session_id'], 'orca_session_id:example')
+        for broken in (' --note', ' --from wrong', ' --unsupported value'):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                nr.assignment(self.command_payload(commands + broken))
+
+    def test_actual_cli_argument_errors_are_private_and_help_remains_useful(self):
+        before = self.source.read_bytes()
+        for extra in (('--role', '/fictional/private/SECRET_CANARY'),
+                      ('--unknown', '/fictional/private/SECRET_CANARY'),
+                      ('--session-f', '/fictional/private/SECRET_CANARY'), ('--worker-snapshot',)):
+            with self.subTest(extra=extra):
+                result = self.cli(*extra)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, 'Invalid command arguments.\n')
+                self.assertEqual(result.stdout, '')
+                self.assertFalse(self.output.exists())
+        result = subprocess.run([sys.executable, nr.__file__, '--project', '/fictional/private/SECRET_CANARY'],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, 'Invalid command arguments.\n')
+        result = self.cli('--help')
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('--session-file', result.stdout)
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(self.source.read_bytes(), before)
+
     def test_rejects_wrong_identity_and_project(self):
         for change in ({'session_id': 'different'}, {'task_id': 'different'}, {'dispatch_id': 'different'},
                        {'project': self.root}):

@@ -1,5 +1,7 @@
 # 제한된 작업 준비와 JSON 검사
 
+네이티브 토큰 실험은 준비 시 공통 criteria와 worker-only 범위, 입력, 모델/effort, 캐시·순서, workflow revision과 알려진 차이를 동결한다. [v3 baseline/candidate 비교](routing-comparison.md)는 서로 겹치지 않는 독립 실행 두 개가 필요하다. 종료 후 정확한 task/dispatch/provider-session을 [명시 캡처](native-record.md)에 전달하고 기존 [trace import/replay](trace-usage.md)를 별도로 실행한다. 미측정 카운터·phase는 null/missing으로 보고하며 전체 작업·조율자·승인 검토 비용과 worker 실험 비용을 구분한다. 과거 단일 턴 브라우저 A/B 시간에서 token interval 두 개를 만들거나 byte를 token으로 환산하지 않는다. 미지원 앱·공급자는 unavailable로 유지한다.
+
 `scripts/work_brief.py`는 명시한 JSON 산출물의 필요한 부분과 준비 선언만 읽는 보조 도구다. 새 launcher·Controller gate·증거 보관 시스템이 아니며 작업 완료, 의미상 영향 범위, 실제 검사 수행이나 증거 진위를 판정하지 않는다. 원문 provider 세션/로그 처리, worker 호출, 네트워크, 파일 쓰기, 디렉터리 탐색은 하지 않는다.
 
 ## 사용할 순서
