@@ -34,6 +34,7 @@ UI 명시 계획에는 [plan v3 엄격 UI 계약](../runtime/development-workflo
 - preparation: <새 요청은 예약 전에 원래 AC·변경 경로·영향받는 검사 범위를 정함. 현재 동결된 의무는 유지. [제한된 준비 도구](../runtime/work-brief.md) 참조>
   - checks: <각 검사 scope·fresh/reuse/unverified·이유·정확한 증거 파일#pointer와 snapshot. 실행 담당과 다음 역할의 새 판단을 구분하고 재실행 시 변경/실패/근거 부족 등 이유를 명시. 과거 snapshot 재사용은 적용 범위/한계 명시; 미검증을 통과로 바꾸지 않음>
   - ui_readiness: <UI 관련 시 기준 이미지·데이터 계약 준비·수정 후 독립적인 전체 정상 화면 검토. 새 캡처와 유효한 현재 캡처 재열람을 구분하고 기존 strict UI gate 유지>
+  - ui_verification_plan: <브라우저 전 [ui-plan](../runtime/work-brief.md#브라우저-실행-전-ui-plan-실행-후-ui-report-선택)의 exact 입력/hash. 현재 source/기준·viewport/theme/content/state·환경/의존성, 필수 AC/case·변경/공유 component 매핑·local/shared 확대 이유·owner·fresh/reuse/functional/unverified. 소유 session/이동/결정적 readiness·유한 timeout·cleanup·manual/unavailable 지원 범위를 명시하고 원래 상호작용과 독립 전체 정상 화면 검토를 유지>
   - bounded_read: <필요한 파일·pointer만 inspect; plan은 선언 누락 확인이며 완료 판정 아님. manifest는 명시 목록의 metadata만 요약하며 보존 의무·불변성을 증명하지 않음>
 - skills: <필요한 경우 역할 적용 스킬의 접근 가능한 경로, 원본 ID·버전·사용 모드, 스택·선택 이유. 설치·권한과 실제 사용 여부는 별도 확인>
 - execution_profile: <공급자 / 모델·effort 요청값과 사용자 선택 근거 / native 기본값 사용 여부 / 실제 확인값·출처 또는 unknown. 실행 설정을 자동 적용하지 않음>

@@ -23,6 +23,8 @@ PNG 캡처 근거는 완료 보고 전 호출자가 [명시적 사전 검사](..
 
 ### remaining
 
+- UI 작업 관측: <[ui-report](../runtime/work-brief.md#브라우저-실행-전-ui-plan-실행-후-ui-report-선택) 입력/결과 참조와 exact plan_hash/case_id. 실제 준비/이동/대기/테스트/캡처/검토/재시도 ms·calls/screenshots/reused_captures/output_bytes를 관측한 만큼만 기록. 0과 unknown, 예정과 수행, 현재/재사용 근거, 직접 판단 actor와 독립성을 구분. 겹친 phase 합산·토큰 환산 없이 missing/fail·cleanup·미지원 범위를 남기고 strict gate를 유지>
+
 - <미완료·실패·미검증 항목과 다음 조치, 없으면 없음>
 - <blocked이면 아래 blocker에 원인과 해소에 필요한 조치를 작성>
 

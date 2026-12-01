@@ -17,7 +17,7 @@ stdout은 개행을 포함한 UTF-8 최대 8 KiB다. 결과가 넘치면 목록 
 
 표준 라이브러리만 사용한다. 기존 `native_record`의 중복 키/비유한 상수 거부 패턴을 독립된 작은 함수로 사용해 세션 수집기 import를 피한다. `context_input`은 문서 발췌용이고 `lifecycle_io`는 쓰기·수집 연결을 포함하므로 이 도구에 import하지 않는다.
 
-Python 호출은 `scripts`를 import 경로에 둔 뒤 `work_brief.run(command, path, **options)`를 사용한다. 반환값은 CLI와 동일하게 제한된 JSON 문자열이고 예상된 오류는 generic `ValueError`다. `command`는 `inspect / plan / manifest`, 옵션은 아래 CLI의 snake_case 이름이다. `inspect`의 반복 pointer만 `pointers=[...]`이며 `plan`에는 추가 옵션이 없다. 내부 data 함수 대신 이 파일 API를 사용해야 입력 한도가 적용된다. `python3 -B` 또는 호출 환경의 bytecode 비활성화를 사용하면 import cache 생성도 피할 수 있다.
+Python 호출은 `scripts`를 import 경로에 둔 뒤 `work_brief.run(command, path, **options)`를 사용한다. 반환값은 CLI와 동일하게 제한된 JSON 문자열이고 예상된 오류는 generic `ValueError`다. `command`는 `inspect / plan / manifest`와 선택 `ui-plan / ui-report`, 옵션은 아래 CLI의 snake_case 이름이다. `inspect`의 반복 pointer만 `pointers=[...]`이며 `plan`과 UI 명령에는 추가 옵션이 없다. 내부 data 함수 대신 이 파일 API를 사용해야 입력 한도가 적용된다. `python3 -B` 또는 호출 환경의 bytecode 비활성화를 사용하면 import cache 생성도 피할 수 있다.
 
 ## inspect
 
@@ -90,6 +90,77 @@ python3 -B scripts/work_brief.py plan artifacts/preparation.json
 ```
 
 `baseline`은 정확한 기준 참조, `data_contract`는 현재 snapshot의 준비 증거가 필요하다. 준비가 안 되었으면 `status:unverified`로 남긴다. `whole_screen.check_id`는 `checks`의 지원되는 현재 `fresh` 검토를 가리켜야 한다. 수정 후 전체 정상 화면의 독립 재검토를 필수로 유지하며 `capture_mode`는 `recapture / view_existing`으로 구분한다. 유효한 현재 캡처를 다시 보는 것과 새 캡처를 만드는 것은 다르다. 오래된 이미지 재사용 선언만으로 현재 전체 화면 검토를 대신하지 않는다. 도구는 실제 시각 품질이나 독립성을 인증하지 않는다.
+
+## 브라우저 실행 전 ui-plan, 실행 후 ui-report (선택)
+
+기존 `inspect / plan / manifest`와 non-UI/legacy 결과는 그대로다. 새 명령은 명시적으로 호출할 때만 동작한다. Python 파일 API는 `run('ui-plan', path)` / `run('ui-report', path)`이며 추가 옵션은 없다. 동일한 읽기·parser·8 KiB 출력·generic 오류 경계를 재사용한다. 새 명령은 모든 문자열의 NUL도 거부한다. `no_declaration_gaps`는 선언 검사의 결과이며 실행·진위·파일 최신성·심미성·독립성 인증이 아니다. 앱 입력 가로채기나 Controller 완료 강제는 구현하지 않는다. 실제 브라우저 성능 개선 실증도 아니다.
+
+브라우저 호출 **전** 현재 AI가 원래 동결된 의무를 `criteria`, `required_cases`에 옮기고 `ui-plan`을 실행한다. 누락을 수정하거나 unverified로 남긴다. 경로 이름으로 의미상 영향을 추론하지 않는다. `changed_paths`와 `shared_components`를 사람이/AI가 선언하고, 공통 테마·레이아웃이면 `scope:shared`, `expansion_reason`과 영향받는 화면·상태 case를 추가한다. 모든 필수 case·AC·변경·공유 component가 지원되는 계획에 매핑돼야 한다. 중복 ID/매핑은 오류, unknown/누락/미지원 자동화는 gap이다. 목록은 각각 최대 128개, 문자열은 1,024문자다. 예정 검사는 실제 수행 주장과 별개다.
+
+다음은 작은 카드 간격 변경의 실행 가능한 가상 입력이다. JSON을 `ui-plan.json`으로 저장한다.
+
+```json
+{
+  "version": 1, "id": "catalog-plan", "snapshot": "revision-b",
+  "baseline": {"ref": "baseline.json#/normal", "snapshot": "design-a"},
+  "owner": "implementer", "criteria": ["AC-01"],
+  "changed_paths": ["src/card.css"], "shared_components": [],
+  "required_cases": ["normal"], "scope": "local", "reason": "card spacing only",
+  "whole_screen": "normal",
+  "cases": [{
+    "id": "normal", "criteria": ["AC-01"], "paths": ["src/card.css"], "components": [],
+    "screen": "catalog", "action": "fresh", "reason": "changed spacing",
+    "context": {
+      "source": "revision-b", "baseline": "baseline.json#/normal", "baseline_snapshot": "design-a", "viewport": "800x600",
+      "theme": "light", "content": "fixture-v1", "state": "normal",
+      "environment": "browser-v1", "dependencies": "lock-v1"
+    },
+    "navigation": "open catalog using fixture-v1",
+    "readiness": "catalog visible, fonts ready, loading absent",
+    "timeout_ms": 5000, "automation": "supported"
+  }]
+}
+```
+
+```sh
+python3 -B scripts/work_brief.py ui-plan ui-plan.json
+```
+
+정확한 스키마는 위 필드에 선택 `expansion_reason`만 추가 가능하다. case는 위 필드와 선택 `capture`만 받는다. `automation`은 `supported / manual / unavailable`, timeout은 정수 1..300000 ms다. `action`은 `fresh`(새 관측/캡처), `reuse`(유효 캡처 직접 이미지 검토), `functional`(상호작용 테스트), `unverified`다. 출력 `checks`의 case index/ID와 action/next를 사용한다. gap이면 보수적으로 `unverified / fresh_or_resolve`다. 전체 정상 화면 `whole_screen`은 visual case여야 하며 functional 테스트로 대체할 수 없다.
+
+재사용은 case에 `capture:{"evidence":{"ref":"capture.json#/normal","snapshot":"revision-b"},"context":{...}}`를 추가하고 action을 `reuse`로 바꾼다. context는 위 아홉 비교 문자열의 명시 선언이며 baseline은 정확한 기준 ref다. 현재 source는 root snapshot, 기준 ref/snapshot은 root baseline.ref/snapshot과 같아야 한다. capture의 아홉 비교 입력이 모두 있어야 하고 현재 case와 정확히 같아야 한다. `environment`/`dependencies`에는 관련 버전·설정·의존성 선언을 구체적으로 넣고, 해당 없음도 명시한다. 하나라도 없거나 다르면 fresh 또는 unverified로 남긴다. 과거 snapshot·조건부 역사 자료는 현재 근거로 승격하지 않는다. ref는 기존 exact 파일#pointer 규칙이며 열거나 실행하지 않는다. 동일 선언 문자열은 authenticity/실제 freshness 증명이 아니다.
+
+공유 테마 확대 예: 위 입력에서 `changed_paths:["src/theme.css"]`, `shared_components:["theme"]`, `scope:"shared"`, `expansion_reason:"shared colors affect catalog and checkout in light and dark"`로 선언한다. `required_cases`를 `catalog-light/catalog-dark/checkout-light/checkout-dark`로 늘리고 각 case의 ID·screen·theme·paths·components를 대응시킨다. 화면 이름과 component 연결은 현재 AI의 책임이다. 필수 case를 추가하고 실제 cases를 채우지 않으면 `missing_required_case`가 남는다. 기존 동결된 의무를 지우면서 범위를 줄이지 않는다.
+
+현재 AI의 브라우저 절차:
+
+1. 선택한 환경의 공식 도구 지원과 session 소유권을 확인한다. 지원하면 소유한 기존 session과 준비된 이동/fixture 단계를 재사용한다. 생성한 탭·데이터·서버의 cleanup 담당과 보관/종료 범위를 유지하며 타인 session을 소유한 것으로 간주하지 않는다.
+2. 이동·기능 준비는 필요한 DOM/accessibility/state만 제한해서 확인한다. visible locator, 예상 state, 로딩 종료, font/image 준비처럼 결정적인 readiness 조건과 유한 timeout을 쓴다. 일괄 sleep/networkidle을 기본으로 쓰지 않는다. 원래 요구한 클릭·입력·초점·오류/재시도 검사는 유지한다.
+3. 시각 판정에는 이미지를 직접 본다. 재사용 가능한 현재 캡처는 exact ref로 열람하고 과거 이미지 전체 복사·전체 재열람을 반복하지 않는다. 전체 정상 화면을 실제 크기로 보고 필요한 상세 확대를 추가한다. 수정 뒤 독립적인 **현재 전체 정상 화면 판단**은 새 캡처 여부와 별개로 필수다. pixel equality, geometry, 테스트 성공, 저장된 pass 문자열이나 다른 actor의 보고는 직접 시각 판단을 대신하지 않는다.
+4. 미지원 자동화는 manual/unavailable로 명시한다. 임의 다른 브라우저로 조용히 전환하지 않는다. helper는 navigation/readiness 등 입력 문자열을 shell/browser 명령으로 평가하지 않는다. 실제 도구 호출·관측·정리는 현재 AI가 한다. [엄격 UI 계약](development-workflow.md#프론트엔드-선행-계약-plan-v3)과 독립 기능 검토는 그대로다.
+
+실행 **후** `ui-report.json`은 정확히 `{plan,plan_hash,observations}`다. plan은 위 입력 전체, plan_hash는 ui-plan 출력의 SHA256(정렬 키·compact UTF-8 canonical JSON) 그대로다. 변경된 계획에는 새 hash가 필요하며 ID만으로 연결하지 않는다. observations는 최대 128개이고 case_id는 계획 내 고유 ID여야 한다. 예정 정보는 plan에, 실제 관측만 observations에 쓴다. 생략 case는 missing_observation이다. 예를 들어 아래 코드는 **가상의 보고 입력 작성법**이며 실제 실행 증거가 아니다.
+
+```sh
+python3 -B -c 'import json,sys; sys.path.insert(0,"scripts"); import work_brief as w; p=json.load(open("ui-plan.json")); r={"plan":p,"plan_hash":w.plan_hash(p),"observations":[]}; json.dump(r,open("ui-report.json","w"))'
+python3 -B scripts/work_brief.py ui-report ui-report.json
+```
+
+관측 행 예시:
+
+```json
+{"case_id":"normal","status":"observed","capture_mode":"current",
+ "evidence":{"ref":"capture.json#/normal","snapshot":"revision-b"},
+ "metrics":{"preparation_ms":10,"navigation_ms":20,"wait_ms":0,"capture_ms":15,
+            "review_ms":100,"retry_ms":0,"calls":3,"screenshots":1,
+            "reused_captures":0,"output_bytes":256},
+ "review":{"actor":"reviewer","independent":true,"after_corrections":true,
+           "normal_screen":true,"judgment":"pass"}}
+```
+
+행 필수 키는 `case_id,status,metrics`, 선택 키는 `evidence,capture_mode,review,test_result`다. status는 observed/unverified, capture_mode는 current/reused/none이다. fresh는 current, reuse는 reused와 원래 exact evidence가 필요하다. functional은 현재 evidence와 test_result:pass/fail/unknown을 쓴다. review는 actor·independent·after_corrections·normal_screen·judgment(pass/fail/unknown)만 받는다. visual은 직접 review actor와 pass 판단이 있어야 지원되며 whole_screen은 실행 owner와 다른 actor의 독립·수정 후·정상 화면 판단까지 필요하다. 이 필드들은 실제 행위의 선언일 뿐 인증이 아니다. unverified 행에 pass/review를 동시에 선언하거나 독립 actor를 owner로 선언하면 오류다.
+
+metrics는 preparation_ms/navigation_ms/wait_ms/test_ms/capture_ms/review_ms/retry_ms와 calls/screenshots/reused_captures/output_bytes만 받는다. 기간은 유한 숫자 0..86400000 ms, count는 정수 0..1000000000이다. bool·음수·비유한·과대값을 거부한다. 0은 실제 0이며 생략/null은 unknown으로 출력한다. reused/none인데 screenshots 양수, observed current인데 screenshots 0, observed reused인데 reused_captures 0 등 모순은 오류다. 겹칠 수 있는 phase를 합쳐 elapsed 시간을 만들지 않는다. 보고는 case별 관측·누락만 요약하며 observation 수는 model-call 수가 아니다. 공식 usage는 unavailable, model_calls는 unknown이다. 시간/byte를 token으로 변환하거나 절감량·전체 Mac 수집을 주장하지 않는다.
 
 ## manifest
 

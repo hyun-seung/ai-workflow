@@ -2,6 +2,7 @@
 """Bounded artifact summaries and advisory preparation declarations; no execution."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -273,6 +274,185 @@ def check_plan(data):
 
 CATEGORIES = ('generated_evidence', 'images', 'databases', 'source', 'documents', 'other')
 
+# Opt-in UI declarations. These functions never navigate, open evidence or judge pixels.
+CONTEXT = ('source', 'baseline', 'baseline_snapshot', 'viewport', 'theme', 'content', 'state', 'environment', 'dependencies')
+PHASES = ('preparation_ms', 'navigation_ms', 'wait_ms', 'test_ms', 'capture_ms', 'review_ms', 'retry_ms')
+COUNTS = ('calls', 'screenshots', 'reused_captures', 'output_bytes')
+
+
+def ui_context(value):
+    shape(value, (), CONTEXT)
+    require(all(text(v) and '\x00' not in v for v in value.values()))
+    return all(k in value for k in CONTEXT)
+
+
+def ui_plan(data):
+    shape(data, ('version', 'id', 'snapshot', 'baseline', 'owner', 'criteria', 'changed_paths',
+                 'shared_components', 'required_cases', 'scope', 'reason', 'cases', 'whole_screen'),
+          ('expansion_reason',))
+    require(type(data['version']) is int and data['version'] == 1)
+    for k in ('id', 'snapshot', 'owner', 'reason', 'whole_screen'):
+        require(text(data[k]) and '\x00' not in data[k])
+    require(evidence(data['baseline']) and data['scope'] in ('local', 'shared'))
+    criteria = strings(data['criteria'], True)
+    paths = strings(data['changed_paths'])
+    components = strings(data['shared_components'])
+    required = strings(data['required_cases'], True)
+    cases = data['cases']
+    require(isinstance(cases, list) and len(cases) <= MAX_ITEMS)
+    findings, summaries, seen = [], [], set()
+    covered = [set(), set(), set()]
+
+    def gap(code, **location):
+        findings.append(dict(code=code, **location))
+
+    if components and data['scope'] != 'shared':
+        gap('shared_impact_requires_expansion')
+    if data['scope'] == 'shared' and not text(data.get('expansion_reason')):
+        gap('missing_expansion_reason')
+    for i, case in enumerate(cases):
+        shape(case, ('id', 'criteria', 'paths', 'components', 'screen', 'context', 'action', 'reason',
+                     'navigation', 'readiness', 'timeout_ms', 'automation'), ('capture',))
+        require(text(case['id']) and case['id'] not in seen)
+        seen.add(case['id'])
+        require(case['action'] in ('fresh', 'reuse', 'functional', 'unverified'))
+        require(case['automation'] in ('supported', 'manual', 'unavailable'))
+        require(type(case['timeout_ms']) is int and 0 < case['timeout_ms'] <= 300000)
+        for k in ('screen', 'reason', 'navigation', 'readiness'):
+            require(text(case[k]))
+        start = len(findings)
+        if case['id'] not in required:
+            gap('unknown_case_mapping', case=i)
+        mappings = [strings(case[k]) for k in ('criteria', 'paths', 'components')]
+        for k, mapped, allowed in zip(('criterion', 'change', 'component'), mappings, (criteria, paths, components)):
+            if (k == 'criterion' and not mapped) or any(v not in allowed for v in mapped):
+                gap('missing_or_unknown_' + k + '_mapping', case=i)
+        complete = ui_context(case['context'])
+        expected = case['context']
+        if (not complete or expected.get('source') != data['snapshot']
+                or expected.get('baseline') != data['baseline']['ref']
+                or expected.get('baseline_snapshot') != data['baseline']['snapshot']):
+            gap('incomplete_current_comparison', case=i)
+        action = case['action']
+        if action == 'reuse':
+            capture = case.get('capture', {})
+            shape(capture, (), ('evidence', 'context'))
+            if not evidence(capture.get('evidence')):
+                gap('missing_exact_capture_reference', case=i)
+            elif capture['evidence']['snapshot'] != data['snapshot']:
+                gap('historical_capture_requires_fresh', case=i)
+            old = capture.get('context', {})
+            old_complete = ui_context(old)
+            for key in CONTEXT:
+                if not old_complete or key not in expected or old.get(key) != expected[key]:
+                    gap('capture_comparison_' + key, case=i)
+        elif 'capture' in case:
+            gap('capture_declared_for_non_reuse', case=i)
+        if action == 'unverified' or case['automation'] == 'unavailable':
+            gap('unverified_case', case=i)
+        supported = start == len(findings)
+        for bucket, mapped in zip(covered, mappings):
+            if supported:
+                bucket.update(mapped)
+        summaries.append({'case': i, 'id': case['id'],
+                          'action': action if supported else 'unverified',
+                          'next': ('direct_image_review' if action == 'reuse' else
+                                   'fresh_observation_capture' if action == 'fresh' else action) if supported else 'fresh_or_resolve',
+                          'declaration_supported': supported})
+    for key, allowed, bucket in zip(('criterion', 'change', 'component'), (criteria, paths, components), covered):
+        for i, item in enumerate(allowed):
+            if item not in bucket:
+                gap('uncovered_required_' + key, index=i)
+    for i, item in enumerate(required):
+        if item not in seen:
+            gap('missing_required_case', index=i)
+    whole = next((c for c in cases if c['id'] == data['whole_screen']), None)
+    if whole is None or whole['action'] not in ('fresh', 'reuse'):
+        gap('missing_whole_normal_screen_visual_plan')
+    return {'kind': 'ui-plan', 'advisory': True, 'plan_hash': plan_hash(data),
+            'status': 'gaps' if findings else 'no_declaration_gaps',
+            'workflow_completion': 'not_assessed', 'execution': 'not_performed_by_helper',
+            'evidence_authenticity': 'not_assessed', 'checks': summaries, 'findings': findings,
+            'counts': {'cases': len(cases), 'findings': len(findings)}}
+
+
+def plan_hash(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                     separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def ui_report(data):
+    shape(data, ('plan', 'plan_hash', 'observations'))
+    plan = data['plan']
+    result = ui_plan(plan)
+    require(data['plan_hash'] == result['plan_hash'])
+    rows = data['observations']
+    require(isinstance(rows, list) and len(rows) <= MAX_ITEMS)
+    cases = {c['id']: c for c in plan['cases']}
+    supported = {r['id']: r['declaration_supported'] for r in result['checks']}
+    seen, summaries = set(), []
+    findings = list(result['findings'])
+    for i, row in enumerate(rows):
+        shape(row, ('case_id', 'status', 'metrics'), ('evidence', 'capture_mode', 'review', 'test_result'))
+        cid = row['case_id']
+        require(text(cid) and cid in cases and cid not in seen)
+        seen.add(cid)
+        require(row['status'] in ('observed', 'unverified'))
+        metrics = row['metrics']
+        shape(metrics, (), PHASES + COUNTS)
+        for key, value in metrics.items():
+            require(value is None or (type(value) in (int, float) and math.isfinite(value)
+                    and 0 <= value <= (86400000 if key in PHASES else 1000000000)
+                    and (key in PHASES or type(value) is int)))
+        action = cases[cid]['action']
+        mode = row.get('capture_mode')
+        require(mode is None or mode in ('current', 'reused', 'none'))
+        if mode == 'reused':
+            require(action == 'reuse' and row.get('evidence') == cases[cid].get('capture', {}).get('evidence'))
+        if mode == 'current':
+            require(action == 'fresh')
+        require(not (mode in ('none', 'reused') and (metrics.get('screenshots') or 0) > 0))
+        require(not (mode in ('none', 'current') and (metrics.get('reused_captures') or 0) > 0))
+        if row['status'] == 'observed':
+            require(not (mode == 'current' and metrics.get('screenshots') == 0))
+            require(not (mode == 'reused' and metrics.get('reused_captures') == 0))
+        if 'test_result' in row:
+            require(action == 'functional' and row['test_result'] in ('pass', 'fail', 'unknown'))
+        review = row.get('review', {})
+        shape(review, (), ('actor', 'independent', 'after_corrections', 'normal_screen', 'judgment'))
+        for key in ('independent', 'after_corrections', 'normal_screen'):
+            require(key not in review or type(review[key]) is bool)
+        require('actor' not in review or text(review['actor']))
+        require('judgment' not in review or review['judgment'] in ('pass', 'fail', 'unknown'))
+        require(not (review.get('independent') is True and review.get('actor') == plan['owner']))
+        require(row['status'] != 'unverified' or not review and row.get('test_result') in (None, 'unknown'))
+        valid = row['status'] == 'observed' and supported[cid]
+        ref = row.get('evidence')
+        valid = valid and evidence(ref) and ref['snapshot'] == plan['snapshot']
+        if action in ('fresh', 'reuse'):
+            valid = valid and mode == ('current' if action == 'fresh' else 'reused')
+            valid = valid and text(review.get('actor')) and review.get('judgment') == 'pass'
+            if cid == plan['whole_screen']:
+                valid = valid and review.get('actor') != plan['owner'] and all(
+                    review.get(k) is True for k in ('independent', 'after_corrections', 'normal_screen'))
+        else:
+            valid = valid and action == 'functional' and row.get('test_result') == 'pass'
+        if not valid:
+            findings.append({'code': 'unverified_observation_or_judgment', 'case': cid})
+        summaries.append({'case_id': cid, 'observed_supported': bool(valid),
+                          'evidence_kind': mode or 'unknown',
+                          'metrics': {k: metrics.get(k) for k in PHASES + COUNTS}})
+    for cid in cases:
+        if cid in seen:
+            continue
+        findings.append({'code': 'missing_observation', 'case': cid})
+    return {'kind': 'ui-report', 'advisory': True, 'plan_hash': result['plan_hash'],
+            'status': 'gaps' if findings else 'no_declaration_gaps', 'checks': summaries,
+            'findings': findings, 'counts': {'observations': len(rows), 'findings': len(findings)},
+            'elapsed_total': 'not_derived_overlapping_phases', 'model_calls': 'unknown',
+            'official_usage': 'unavailable', 'workflow_completion': 'not_assessed',
+            'evidence_authenticity': 'not_assessed'}
+
 
 def category(path):
     parts = path.replace('\\', '/').lower().split('/')
@@ -350,15 +530,30 @@ def serialize(result):
 def run(command, path, *, pointers=(), values=False, keys=8, scalar_chars=128, pointer='', prior=None, prior_pointer=''):
     """Public file API: returns bounded JSON text; expected errors are generic ValueError."""
     try:
-        require(command in ('inspect', 'plan', 'manifest'))
+        require(command in ('inspect', 'plan', 'manifest', 'ui-plan', 'ui-report'))
         require(command == 'inspect' or (not pointers and not values and keys == 8 and scalar_chars == 128))
         require(command == 'manifest' or (pointer == '' and prior is None and prior_pointer == ''))
         require(prior is not None or prior_pointer == '')
         data = read_artifact(path)
+        if command in ('ui-plan', 'ui-report'):
+            stack = [data]
+            while stack:
+                item = stack.pop()
+                if isinstance(item, dict):
+                    stack.extend(item.keys())
+                    stack.extend(item.values())
+                elif isinstance(item, list):
+                    stack.extend(item)
+                elif isinstance(item, str):
+                    require('\x00' not in item)
         if command == 'inspect':
             result = inspect_artifact(data, pointers, values, keys, scalar_chars)
         elif command == 'plan':
             result = check_plan(data)
+        elif command == 'ui-plan':
+            result = ui_plan(data)
+        elif command == 'ui-report':
+            result = ui_report(data)
         else:
             selected_prior = select(read_artifact(prior), prior_pointer) if prior is not None else None
             # An explicitly selected null prior is invalid, not "no comparison".
@@ -377,7 +572,7 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = Parser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True)
-    for command in ('inspect', 'plan', 'manifest'):
+    for command in ('inspect', 'plan', 'manifest', 'ui-plan', 'ui-report'):
         sub = commands.add_parser(command, allow_abbrev=False)
         sub.add_argument('path')
         if command == 'inspect':

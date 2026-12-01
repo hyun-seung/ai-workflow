@@ -396,5 +396,207 @@ class WorkBriefTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+def ui_fixture(action='fresh'):
+    context = dict(zip(wb.CONTEXT, ('revision-b', 'baseline.json#/normal', 'design-a', '800x600',
+                                  'light', 'fixture-v1', 'normal', 'browser-v1', 'lock-v1')))
+    case = {'id': 'normal', 'criteria': ['AC-01'], 'paths': ['src/card.css'], 'components': [],
+            'screen': 'catalog', 'context': context, 'action': action, 'reason': 'card spacing',
+            'navigation': 'open catalog with fixture-v1', 'readiness': 'catalog visible; fonts ready',
+            'timeout_ms': 5000, 'automation': 'supported'}
+    if action == 'reuse':
+        case['capture'] = {'evidence': {'ref': 'capture.json#/normal', 'snapshot': 'revision-b'},
+                           'context': copy.deepcopy(context)}
+    return {'version': 1, 'id': 'catalog-plan', 'snapshot': 'revision-b',
+            'baseline': {'ref': 'baseline.json#/normal', 'snapshot': 'design-a'}, 'owner': 'implementer',
+            'criteria': ['AC-01'], 'changed_paths': ['src/card.css'], 'shared_components': [],
+            'required_cases': ['normal'], 'scope': 'local', 'reason': 'local spacing only',
+            'whole_screen': 'normal', 'cases': [case]}
+
+
+def ui_observations(plan):
+    reused = plan['cases'][0]['action'] == 'reuse'
+    return {'plan': plan, 'plan_hash': wb.plan_hash(plan), 'observations': [
+        {'case_id': 'normal', 'status': 'observed', 'metrics': {'screenshots': 0 if reused else 1,
+          'reused_captures': 1 if reused else 0, 'navigation_ms': 0, 'review_ms': 20},
+         'capture_mode': 'reused' if reused else 'current',
+         'evidence': {'ref': 'capture.json#/normal', 'snapshot': 'revision-b'},
+         'review': {'actor': 'reviewer', 'independent': True, 'after_corrections': True,
+                    'normal_screen': True, 'judgment': 'pass'}}]}
+
+
+class UIWorkBriefTests(unittest.TestCase):
+    setUp = WorkBriefTests.setUp
+    tearDown = WorkBriefTests.tearDown
+    write = WorkBriefTests.write
+    cli = WorkBriefTests.cli
+    assert_refused = WorkBriefTests.assert_refused
+    result = WorkBriefTests.result
+    def test_ui_local_cli_and_bound_report(self):
+        data = ui_fixture()
+        self.write(data)
+        self.assertEqual(self.result('ui-plan')['status'], 'no_declaration_gaps')
+        self.assertEqual(self.cli('ui-plan', self.source).returncode, 0)
+        self.write(ui_observations(data))
+        result = self.result('ui-report')
+        self.assertEqual(result['status'], 'no_declaration_gaps')
+        self.assertEqual(result['checks'][0]['metrics']['navigation_ms'], 0)
+        self.assertIsNone(result['checks'][0]['metrics']['wait_ms'])
+        self.assertEqual(result['model_calls'], 'unknown')
+        self.assertEqual(self.cli('ui-report', self.source).returncode, 0)
+
+    def test_ui_shared_scope_expansion(self):
+        data = ui_fixture()
+        data['shared_components'] = ['theme']
+        self.write(data)
+        self.assertEqual(self.result('ui-plan')['status'], 'gaps')
+        data.update(scope='shared', expansion_reason='shared theme affects catalog and checkout')
+        data['cases'][0]['components'] = ['theme']
+        data['required_cases'].append('checkout')
+        self.write(data)
+        self.assertIn('missing_required_case', str(self.result('ui-plan')))
+        other = copy.deepcopy(data['cases'][0])
+        other.update(id='checkout', screen='checkout')
+        data['cases'].append(other)
+        self.write(data)
+        self.assertEqual(self.result('ui-plan')['status'], 'no_declaration_gaps')
+
+    def test_ui_valid_reuse_and_each_comparison_mismatch(self):
+        data = ui_fixture('reuse')
+        self.write(ui_observations(data))
+        self.assertEqual(self.result('ui-report')['status'], 'no_declaration_gaps')
+        for key in wb.CONTEXT:
+            for missing in (False, True):
+                changed = copy.deepcopy(data)
+                old = changed['cases'][0]['capture']['context']
+                if missing:
+                    del old[key]
+                else:
+                    old[key] = 'different'
+                self.write(changed)
+                with self.subTest(key=key, missing=missing):
+                    result = self.result('ui-plan')
+                    self.assertEqual(result['checks'][0]['action'], 'unverified')
+                    self.assertIn('capture_comparison_' + key, str(result))
+
+    def test_ui_missing_evidence_historical_and_coverage(self):
+        for mutation in ('evidence', 'historical', 'criteria', 'paths', 'required', 'unknown', 'context'):
+            data = ui_fixture('reuse')
+            case = data['cases'][0]
+            if mutation == 'evidence': del case['capture']['evidence']
+            if mutation == 'historical': case['capture']['evidence']['snapshot'] = 'revision-a'
+            if mutation == 'criteria': case['criteria'] = []
+            if mutation == 'paths': case['paths'] = []
+            if mutation == 'required': data['required_cases'].append('missing')
+            if mutation == 'unknown': case['paths'] = ['unknown.css']
+            if mutation == 'context': del case['context']['environment']
+            self.write(data)
+            with self.subTest(mutation=mutation):
+                self.assertEqual(self.result('ui-plan')['status'], 'gaps')
+
+    def test_ui_whole_screen_independent_judgment(self):
+        for key in ('independent', 'after_corrections', 'normal_screen', 'judgment', 'actor'):
+            data = ui_observations(ui_fixture('reuse'))
+            del data['observations'][0]['review'][key]
+            self.write(data)
+            with self.subTest(key=key):
+                self.assertEqual(self.result('ui-report')['status'], 'gaps')
+        data = ui_observations(ui_fixture())
+        data['observations'][0]['review']['actor'] = 'implementer'
+        self.write(data)
+        self.assert_refused(self.cli('ui-report', self.source))
+
+    def test_ui_partial_and_functional(self):
+        data = ui_observations(ui_fixture())
+        data['observations'] = []
+        self.write(data)
+        self.assertIn('missing_observation', str(self.result('ui-report')))
+        data = ui_fixture()
+        case = copy.deepcopy(data['cases'][0])
+        case.update(id='interaction', action='functional')
+        data['cases'].append(case)
+        data['required_cases'].append('interaction')
+        report = ui_observations(data)
+        report['observations'].append({'case_id': 'interaction', 'status': 'observed', 'metrics': {},
+           'test_result': 'pass', 'evidence': {'ref': 'test.json#/interaction', 'snapshot': 'revision-b'}})
+        self.write(report)
+        self.assertEqual(self.result('ui-report')['status'], 'no_declaration_gaps')
+
+    def test_ui_invalid_metrics_binding_duplicates_and_contradictions(self):
+        for value in (-1, True, '1', 1e100, [], {}):
+            data = ui_observations(ui_fixture())
+            data['observations'][0]['metrics']['calls'] = value
+            self.write(data)
+            with self.subTest(value=value):
+                self.assert_refused(self.cli('ui-report', self.source))
+        for mutation in ('hash', 'duplicate', 'unknown', 'contradiction', 'claim', 'zero_reuse', 'zero_capture'):
+            data = ui_observations(ui_fixture('reuse'))
+            row = data['observations'][0]
+            if mutation == 'hash': data['plan_hash'] = 'wrong'
+            if mutation == 'duplicate': data['observations'].append(copy.deepcopy(row))
+            if mutation == 'unknown': row['case_id'] = 'other'
+            if mutation == 'contradiction': row['metrics']['screenshots'] = 1
+            if mutation == 'claim': row['status'] = 'unverified'
+            if mutation == 'zero_reuse': row['metrics']['reused_captures'] = 0
+            if mutation == 'zero_capture':
+                data = ui_observations(ui_fixture())
+                data['observations'][0]['metrics']['screenshots'] = 0
+            self.write(data)
+            with self.subTest(mutation=mutation):
+                self.assert_refused(self.cli('ui-report', self.source))
+
+    def test_ui_bounded_invalid_inputs(self):
+        for command in ('ui-plan', 'ui-report'):
+            for raw in ('[ '*33 + '0' + ' ]'*33, '{"id":"a","id":"b"}',
+                        '{"x":NaN}', '{"x":1e999}', '"' + 'a'*wb.MAX_BYTES + '"'):
+                self.source.write_text(raw)
+                self.assert_refused(self.cli(command, self.source))
+        data = ui_fixture()
+        data['reason'] = 'bad\x00reason'
+        self.write(data)
+        self.assert_refused(self.cli('ui-plan', self.source))
+
+    def test_ui_output_budget_and_no_evidence_io(self):
+        data = ui_fixture('reuse')
+        for i in range(1, 128):
+            case = copy.deepcopy(data['cases'][0])
+            case['id'] = 'case-' + str(i)
+            data['required_cases'].append(case['id'])
+            data['cases'].append(case)
+        self.write(data)
+        opened, real_open = [], os.open
+
+        def record(path, flags):
+            opened.append(Path(path))
+            return real_open(path, flags)
+
+        with patch.object(wb.os, 'open', record), patch.object(subprocess, 'Popen', side_effect=AssertionError('execute')):
+            raw = wb.run('ui-plan', self.source)
+        self.assertEqual(opened, [self.source])
+        self.assertLessEqual(len(raw.encode()), wb.MAX_OUTPUT)
+        self.assertFalse(json.loads(raw)['output_complete'])
+
+    def test_ui_unknown_zero_null_and_mapping_rejections(self):
+        report = ui_observations(ui_fixture())
+        report['observations'][0]['metrics'] = {'calls': 0, 'review_ms': None}
+        self.write(report)
+        result = self.result('ui-report')['checks'][0]['metrics']
+        self.assertEqual(result['calls'], 0)
+        self.assertIsNone(result['review_ms'])
+        for key in ('criteria', 'paths', 'components'):
+            data = ui_fixture()
+            data['cases'][0][key] = ['duplicate', 'duplicate']
+            self.write(data)
+            self.assert_refused(self.cli('ui-plan', self.source))
+        for value in (0, -1, True, 300001):
+            data = ui_fixture()
+            data['cases'][0]['timeout_ms'] = value
+            self.write(data)
+            self.assert_refused(self.cli('ui-plan', self.source))
+        data = ui_fixture()
+        data['cases'].append(copy.deepcopy(data['cases'][0]))
+        self.write(data)
+        self.assert_refused(self.cli('ui-plan', self.source))
+
+
 if __name__ == '__main__':
     unittest.main()
