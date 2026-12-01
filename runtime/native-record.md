@@ -2,7 +2,7 @@
 
 ## 명시한 종료 worker의 source 조회와 캡처
 
-`capture_native_usage.py`는 이미 완료된 **로컬 Orca 구조화 Codex worker 한 개**에만 사용한다. Python API는 `capture(*, project, request_id, role, task_id, dispatch_id, provider_session, codex_binary, codex_home, orca_cli, output, timeout=60)`이며 stdlib만 사용한다. 다음은 가상 경로·ID다.
+`capture_native_usage.py`는 이미 완료된 **로컬 Orca 구조화 Codex worker 한 개**에만 사용한다. Python API는 `capture(*, project, request_id, role, task_id, dispatch_id, provider_session, codex_binary, codex_home, orca_cli, output, timeout=60, sessions_root=None)`이며 stdlib만 사용한다. 다음은 가상 경로·ID다.
 
 ```sh
 python3 scripts/capture_native_usage.py \
@@ -12,17 +12,33 @@ python3 scripts/capture_native_usage.py \
   --orca-cli /example/bin/orca --output /example/private/records/worker.json --timeout 60
 ```
 
-실제 절대 경로와 정확한 식별자를 호출자가 선택한다. 실행 파일·home·project·source의 symlink는 미지원이며 home은 현재 소유자 전용 디렉터리여야 한다. source는 선택 home 아래여야 한다. 출력은 기존 비공개 경로 검사와 exclusive 0600 생성을 사용한다. 기존 출력·원본·DB·ledger·hook·정책을 수정하지 않는다. 실패 stdout/stderr에는 경로·예외 원문을 내보내지 않는다. 종료 0은 메타데이터 저장 성공이며 사용량 측정 성공은 별도로 `status`와 저장 파일의 `dispatch_usage`를 확인한다. 실패는 종료 2다.
+실제 절대 경로와 정확한 식별자를 호출자가 선택한다. 기본 호출에서 실행 파일·home·project·source의 symlink는 미지원이며 home은 현재 소유자 전용 디렉터리여야 한다. source는 선택 home 아래여야 한다. 출력은 기존 비공개 경로 검사와 exclusive 0600 생성을 사용한다. 기존 출력·원본·DB·ledger·hook·정책을 수정하지 않는다. 실패 stdout/stderr에는 경로·예외 원문을 내보내지 않는다. 종료 0은 메타데이터 저장 성공이며 사용량 측정 성공은 별도로 `status`와 저장 파일의 `dispatch_usage`를 확인한다. 실패는 종료 2다.
 
 공식 `orca orchestration worker-show --dispatch ID --full --environment local --json`의 정확한 task/dispatch와 `lifecycle_io.exited`로 native 종료를 확인한다. 그 다음 유한 `codex app-server --listen stdio://` 자식에 [공식 stdio 프로토콜](https://learn.chatgpt.com/docs/app-server)의 `initialize`, `initialized`, `thread/read`(`threadId` 정확히 지정, `includeTurns=false`)만 보낸다. 목록 탐색·resume/start/fork·모델 실행·socket listener는 없다. 응답의 home·thread ID/cwd/source/originator와 원본의 session_meta를 모두 검사한다. `notLoaded`만으로 종료를 인정하지 않으며 API의 model/effort는 턴 실행 telemetry가 아니다.
 
-총 실행 제한은 기본 60초, 최대 120초이며 정리에는 소유 자식당 최대 2초가 추가될 수 있다. 각 프로세스 stdout+stderr 합계는 8 MiB, JSON 깊이는 64다. 원본은 기존 128 MiB/행 8 MiB 한도를 그대로 적용한다. 오류 시 생성한 자식만 종료·회수한다. notification payload·preview·메시지·도구·추론 원문은 결과에 저장하지 않는다. 필요한 source 해시·행 경계와 worker-show 해시만 provenance로 남기며 임시 worker-show 파일은 제거한다.
+총 실행 제한은 기본 60초, 최대 120초이며 정리에는 소유 자식당 최대 2초가 추가될 수 있다. 각 프로세스 stdout+stderr 합계는 8 MiB, JSON 깊이는 64다. 원본은 기존 128 MiB/행 8 MiB 한도를 그대로 적용한다. 오류 시 생성한 자식만 종료·회수한다. notification payload·preview·메시지·도구·추론 원문은 결과에 저장하지 않는다. 필요한 source 해시·행 경계와 원래 worker-show 응답 해시는 provenance로 유지한다.
+
+성공 출력은 `--output /example/private/records/worker.json`의 metadata와 `/example/private/records/worker.json.worker.json`의 최소 launch receipt 두 파일이다. API·CLI 입력은 같으며 receipt 경로는 출력 이름에 `.worker.json`을 붙여 정한다. 두 경로 모두 실행 전에 기존 비공개 경로 검사와 존재 여부를 확인하고 각각 exclusive 0600으로 생성한다. receipt에는 선택한 dispatch의 id/taskId/processIncarnation, worker dispatchId와 requested/effective의 agent/model/effort만 담는다. parser가 이 실제 receipt에서 계산한 정확한 `kind/path/sha256`를 observed stage에 보존하므로 기존 `trace_usage.import_usage`와 `trace_profiles` 검증을 변경하지 않고 수입·replay할 수 있다. 원래 전체 응답 해시와 최소 receipt 해시는 다른 자료의 해시다. requested/native-effective/실제 turn context 값을 서로 대체하지 않는다.
+
+두 파일의 원자적 일괄 게시를 보장하지 않는다. 파싱·저장 실패 시 출력이 없고 receipt의 소유 식별값이 생성 직후와 같을 때만 이번 호출의 receipt를 제거한다. 이미 출력이 존재하거나 receipt 교체·변경이 관측되면 보존하며, 정리 실패·강제 종료는 private orphan/부분 파일을 남길 수 있다. 기존 파일은 덮어쓰거나 자동 복구하지 않는다. 출력과 receipt를 함께 보관하고, 실패 후에는 정확한 두 경로와 상태를 사람이 확인한 뒤 새 출력 이름으로 재실행한다. 이 합성 capture→Store/import→replay 검사는 실제 DB 수입의 완료 증거가 아니며 실제 계정 재검증은 조율자가 맡는다.
 
 원본 읽기는 명시적 `native_record.inspect_session`의 기존 semantics다. 원본 mode 0644를 자동 chmod하거나 복사하지 않는다. 이는 `completion_sources`/`source_preflight`의 owner-only 입력 규칙을 완화하거나 우회하는 Stop 수집기가 아니다. 자동 completion collector·가짜 Stop에 연결하지 않는다. 미지원 앱/공급자·RPC·경로·불명확한 종료는 unavailable이다. 여러 턴/불완전 카운터는 기존 parser가 partial/unavailable로 보존하므로 측정 성공으로 승격하지 않는다.
 
 현대 생성 헤더는 CLI COMMANDS 영역의 실제 `orca orchestration ask/send/task-update` 줄만 읽는다. 설명 문장에 등장하는 옵션은 바인딩하지 않는다. 기존 단순 send 헤더도 유지하며 실제 send의 task/dispatch/from 충돌·중복 선언·잘린 명령과 task 본문 위장은 거부한다.
 
-일부 Orca 계정은 home의 `sessions`를 다른 실제 폴더로 연결한다. 공식 응답이 이 경로를 반환하면 새 캡처 명령은 symlink 미지원으로 실패한다. 자동 연결은 미지원으로 남기고, 운영자가 공식 응답의 정확한 원본·canonical 경로·provider ID와 native 종료를 대조한 경우 아래 기존 `native_record.py --session-file` 명시 경로를 사용할 수 있다. 원본 탐색·복사·권한 변경 없이 선택한 파일 하나만 읽는 절차이며, alias와 실제 source root를 명시적으로 묶는 자동 연결은 후속 작업이다.
+일부 Orca 계정의 `home/sessions` 절대 symlink만 명시적으로 지원하려면 Python `capture(..., sessions_root="/example/private/sessions")` 또는 위 CLI에 `--sessions-root /example/private/sessions`를 추가한다. 기본 `None`/옵션 생략은 기존 nonsymlink·home 내부 규칙을 유지한다. 선언 루트는 절대 canonical 경로의 현재 소유자 디렉터리여야 하고 모든 조상은 nonsymlink 디렉터리여야 한다. 선택 home은 현재 소유자 전용이며, 정확한 `home/sessions`가 현재 소유자의 symlink이고 readlink 값이 선언 루트와 문자 그대로 같아야 한다. 상대 대상 alias는 미지원이다. 루트의 owner-only mode는 요구하지 않으며 원본 권한도 바꾸지 않는다.
+
+명시적 바인딩에서 공식 thread path는 정확한 `home/sessions/...` alias 아래 또는 정확한 선언 루트 아래의 정규 절대 경로 두 형식을 지원한다. 두 이름 모두 같은 루트 아래 ordinary file로 대응하며, 루트 직접 경로도 매번 소유 alias의 절대 대상과 선언 루트의 문자 그대로 일치를 입증해야 한다. `..`·`.`·중복 구분자·상대/루트만의 경로·다른 alias/루트·접두/형제 경로·중첩/최종 symlink는 거부한다. home/root 조상과 alias의 dev/inode/uid/mode, source 경로 구성요소와 파일의 크기·mtime/ctime 식별값을 읽기 전후 및 저장 직전에 대조한다. 비공개 `capture.source_mapping`에는 explicit 바인딩 사용 여부, alias, 선언 루트와 home/root/alias 식별 근거만 추가한다. 기존 canonical source provenance와 requested/effective의 정확한 receipt kind/path/sha256, 두 exclusive 0600 산출물 및 parser 한도는 유지한다.
+
+이 두 이름 지원은 BOUND-SOURCE-PATHS-001의 전향적 계약이다. 이전 SOURCE-ALIAS-CAPTURE-001의 고정 AC2는 루트 직접 경로를 거부했으며 기존 실패/수정 이력과 증거를 재해석하지 않는다. 옵션 생략 시 home 밖 canonical 경로와 symlink 경로는 계속 거부한다. 새 계약의 합성 CLI→등록 Store/import/replay 통과는 실제 공급자 수집·실제 DB 수입·Stop·전체 Mac 자동화·절감의 증명이 아니다.
+
+실패는 기존 generic CLI 오류와 종료 2이며 원본과 기존 출력은 보존한다. 불일치나 관측 변경 시 자동 탐색·재시도·권한 변경 없이 호출자가 정확한 종료 worker와 alias/root를 다시 확인하고 새 출력 경로로 호출한다. 이 옵션은 호출자 선언이며 인증된 권한 부여가 아니다. 검사는 시점별 관측으로 동일 사용자의 교체 후 복구나 최종 검사 직후 경쟁을 완전히 막지 못한다. 암호학적 진위 증명이나 일반 보안 sandbox가 아니다. `completion_sources`/`source_preflight`의 개인정보 규칙을 완화하지 않는다.
+
+이 옵션의 코드·합성/실제 CLI fixture 검사는 실제 공급자 접근 성공을 뜻하지 않는다. 정확한 실제 종료 worker의 alias 캡처·공식 카운터 대조·등록 actor의 SQLite backup/clone import·실제 import/replay와 기존 데이터 보존은 조율자가 별도로 검증한다. requested/native-effective/actual 프로필, genuine Stop의 수신 여부, whole-Mac 자동화는 각각 별도 근거가 필요하며 이 구현으로 완료를 주장하지 않는다.
+
+두 이름 계약은 실제 계정의 canonical 경로를 반환한 종료 세션에서도 확인했다. 기존 초기·후속 배정의 새 metadata/receipt 쌍, 정확한 출처 경로·해시·0600 권한과 이전 카운터 불변을 대조하고, 원래 등록 actor로 DB 사본/실제 수입 및 중복 없는 replay를 확인했다. 이는 명시 CLI 수집 경로의 검증이며 상시 자동 수집이나 Stop 수신을 뜻하지 않는다. 기존 alias-only 계약의 실패 이력과 판정은 그대로 보존한다.
+
+별도 복구 상태 점검에서는 해당 등록 worker의 저장 Stop 영수증과 사용량도 검증됐다. 명시 캡처가 Stop을 생성한 것은 아니며, 미귀속 영수증과 조율자·승인 검토의 수집 범위는 별도로 남는다. 정상 업무에서는 먼저 기존 영수증·측정값을 재사용하고, 누락 회수나 수집기 자체 검증에 필요한 원본만 새로 캡처한다.
 
 실제 종료 worker에서 이 명시 경로의 토큰 측정, 비공개 DB 사본/실제 수입과 replay의 중복 방지 및 기존 기록 보존을 확인했다. 관련 최종 45개 검사와 독립 재검토 20개 방법을 통과했으며 전체 회귀의 새 통과를 주장하지 않는다. 새 자동 명령의 합성 검사, 실제 명시 수집, genuine Stop 자동 수집의 성공 여부를 구분한다. 원본 읽기·수입 성공만으로 누락된 Stop을 받은 것으로 바꾸지 않는다.
 
@@ -114,6 +130,6 @@ python3 -m unittest discover -s tests -p test_dispatch_usage.py -v
 
 가상 기록으로 연결 불일치·자동 검토 세션 제외·모드 변경·미측정·누적 중복·후속 배정·개인정보 제외·비공개 저장과 CLI 반환 코드를 검사한다. Codex CLI 0.167.0의 보존된 실제 기록에서 대신 승인 적용과 과거 사용자 승인 불일치도 재현했고, Orca 1.4.256의 해당 종료 worker snapshot으로 시작 요청값 연결을 확인했다. 새로운 버전이나 다음 실제 위임의 형식은 다시 확인해야 한다.
 
-보존된 실제 기록에서는 첫 배정·같은 세션의 후속 배정을 원본 누적 구간과 대조했고, 종료 worker의 [완료 처리기](completion.md) 호출·재호출로 저장과 replay를 확인했다. 이 기존 관측의 자체 회귀와 구간 대조는 위 신규 명령의 독립 재검토와 별도 근거다. 새 명시 캡처는 공식 경로 조회를 연결하지만 계정 alias 지원, 전역 hook과 다른 공급자의 native 어댑터는 남아 있다. 결과는 trace bundle 자체가 아니므로 `import-usage` 연결기를 사용한다. 상세 우선순위는 [개선 목록](harness-roadmap.md)을 따른다.
+보존된 실제 기록에서는 첫 배정·같은 세션의 후속 배정을 원본 누적 구간과 대조했고, 종료 worker의 [완료 처리기](completion.md) 호출·재호출로 저장과 replay를 확인했다. 이 기존 관측의 자체 회귀와 구간 대조는 위 신규 명령의 독립 재검토와 별도 근거다. 새 명시 캡처의 계정 경로 연결·실제 수입은 위 범위에서 확인했으며, 전역 hook과 다른 공급자의 native 어댑터는 남아 있다. 결과는 trace bundle 자체가 아니므로 `import-usage` 연결기를 사용한다. 상세 우선순위는 [개선 목록](harness-roadmap.md)을 따른다.
 
 optional worker snapshot의 요청값과 `launch_effective` 및 턴 컨텍스트 관측의 구분·화면 연결은 [프로필 가이드](execution-profiles.md)를 따른다. 효과 단계가 없는 오래된 snapshot은 unavailable이다.

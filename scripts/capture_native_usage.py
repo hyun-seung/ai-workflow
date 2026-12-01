@@ -12,7 +12,6 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
 from lifecycle_io import exited
@@ -40,6 +39,94 @@ def explicit_path(value, directory=False, executable=False):
     if executable and not os.access(path, os.X_OK):
         raise ValueError('invalid_executable')
     return path
+
+
+def canonical_name(value):
+    """Reject lexical normalization before any filesystem lookup."""
+    value = os.fspath(value)
+    path = Path(value)
+    if (not path.is_absolute() or str(path) != value or
+            any(part in ('.', '..') for part in value.split('/')) or
+            value.startswith('//')):
+        raise ValueError('unsafe_mapping_path')
+    return path
+
+
+def identity(path, *, link=False, file=False):
+    info = path.lstat()
+    if link:
+        valid = stat.S_ISLNK(info.st_mode) and info.st_uid == os.getuid()
+    else:
+        valid = stat.S_ISREG(info.st_mode) if file else stat.S_ISDIR(info.st_mode)
+    if not valid: raise ValueError('invalid_mapping_identity')
+    result = dict(dev=info.st_dev, ino=info.st_ino, uid=info.st_uid, mode=info.st_mode)
+    if link or file:
+        result.update(size=info.st_size, mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+    return result
+
+
+class SessionsBinding:
+    """Point-in-time checks for one explicitly declared absolute sessions alias."""
+    def __init__(self, home, root):
+        self.home = home
+        self.root = canonical_name(root)
+        self.alias = home / 'sessions'
+        self.initial = self.snapshot()
+
+    def snapshot(self):
+        # lstat every component: only the exact home/sessions entry may be a link.
+        directories = {str(p): identity(p) for base in (self.home, self.root)
+                       for p in (*reversed(base.parents), base)}
+        if (directories[str(self.home)]['uid'] != os.getuid() or
+                directories[str(self.home)]['mode'] & 0o077 or
+                directories[str(self.root)]['uid'] != os.getuid()):
+            raise ValueError('mapping_owner_or_home_mode')
+        alias = identity(self.alias, link=True)
+        if alias['uid'] != os.getuid() or os.readlink(self.alias) != str(self.root):
+            raise ValueError('sessions_alias_target_mismatch')
+        return dict(directories=directories, alias=alias)
+
+    def check(self, official_path):
+        if self.snapshot() != self.initial: raise ValueError('sessions_mapping_changed')
+        path = canonical_name(official_path)
+        # Both official names require the same intact alias -> declared root.
+        # relative_to checks components, never a string prefix or discovered root.
+        try:
+            relative = path.relative_to(self.alias)
+        except ValueError:
+            relative = path.relative_to(self.root)
+        if not relative.parts: raise ValueError('missing_session_file')
+        source = self.root / relative
+        components = {str(p): identity(p) for p in source.parents
+                      if p.is_relative_to(self.root)}
+        components[str(source)] = identity(source, file=True)
+        if path.resolve(strict=True) != source:
+            raise ValueError('sessions_source_mismatch')
+        return source, components
+
+    def provenance(self):
+        return dict(explicit_sessions_root=True, alias=str(self.alias), sessions_root=str(self.root),
+                    home_identity=self.initial['directories'][str(self.home)],
+                    root_identity=self.initial['directories'][str(self.root)],
+                    alias_identity=self.initial['alias'])
+
+
+@contextmanager
+def launch_receipt(snapshot, receipt, destination, project):
+    """Retain truthful launch provenance; remove only our unchanged failed receipt."""
+    write_record(snapshot, receipt, project)
+    saved = identity(receipt, file=True)
+    try:
+        yield saved
+    except BaseException:
+        try:
+            # An output may have been published just before an interruption.
+            # Keep its receipt, and never remove a replacement or modified file.
+            if not os.path.lexists(destination) and identity(receipt, file=True) == saved:
+                receipt.unlink()
+        except (OSError, ValueError):
+            pass  # Crash/cleanup failure can leave a private orphan; never overwrite it.
+        raise
 
 
 @contextmanager
@@ -113,7 +200,7 @@ class Process:
 
 
 def capture(*, project, request_id, role, task_id, dispatch_id, provider_session,
-            codex_binary, codex_home, orca_cli, output, timeout=60):
+            codex_binary, codex_home, orca_cli, output, timeout=60, sessions_root=None):
     for value in (request_id, task_id, dispatch_id, provider_session): identifier(value)
     if role not in ROLE_IDS: raise ValueError('invalid_role')
     project = explicit_path(project, directory=True)
@@ -122,9 +209,11 @@ def capture(*, project, request_id, role, task_id, dispatch_id, provider_session
     orca = explicit_path(orca_cli, executable=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o077:
         raise ValueError('codex_home_not_private')
+    binding = SessionsBinding(home, sessions_root) if sessions_root is not None else None
     if not Path(output).is_absolute(): raise ValueError('explicit_output_required')
     destination = private_destination(output, project)
-    if destination.exists(): raise ValueError('output_exists')
+    receipt = private_destination(str(destination) + '.worker.json', project)
+    if os.path.lexists(destination) or os.path.lexists(receipt): raise ValueError('output_exists')
     with deadline(timeout):
         worker = Process([str(orca), 'orchestration', 'worker-show', '--dispatch', dispatch_id,
                           '--full', '--environment', 'local', '--json'])
@@ -155,8 +244,11 @@ def capture(*, project, request_id, role, task_id, dispatch_id, provider_session
                 thread.get('cwd') != str(project) or thread.get('source') != 'vscode' or
                 thread.get('originator') != 'orca_desktop' or not isinstance(thread.get('path'), str)):
                 raise ValueError('thread_identity_mismatch')
-            source = explicit_path(thread['path'])
-            if not source.is_relative_to(home): raise ValueError('source_outside_selected_home')
+            if binding:
+                source, source_identity = binding.check(thread['path'])
+            else:
+                source = explicit_path(thread['path'])
+                if not source.is_relative_to(home): raise ValueError('source_outside_selected_home')
         finally: process.close()
         dispatch = snapshot['result']['dispatch']
         worker = snapshot['result']['worker']
@@ -172,20 +264,22 @@ def capture(*, project, request_id, role, task_id, dispatch_id, provider_session
         minimal_snapshot = dict(ok=True, result=dict(
             dispatch={key: dispatch[key] for key in ('id', 'taskId', 'processIncarnation')},
             worker=dict(dispatchId=worker['dispatchId'], startOptions=dict(launch=profiles))))
-        # inspect_session expects a FILE PATH; this temporary contains metadata only.
-        with tempfile.TemporaryDirectory(prefix='.capture-', dir=destination.parent) as temporary:
-            receipt = Path(temporary) / 'worker.json'
-            fd = os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, 'w') as stream: json.dump(minimal_snapshot, stream, allow_nan=False)
+        # Keep only the selected metadata, at the exact path hashed by the parser.
+        with launch_receipt(minimal_snapshot, receipt, destination, project) as receipt_identity:
+            if binding and binding.check(thread['path']) != (source, source_identity):
+                raise ValueError('sessions_source_changed')
             record = inspect_session(project, source, provider_session, task_id, dispatch_id,
                                      worker_snapshot=receipt, request_id=request_id, role=role)
-            # Keep launch provenance without a dangling temporary path or full receipt.
-            for key in ('requested', 'launch_effective'):
-                if record[key]['source']: record[key]['source'].pop('path', None)
-        record['capture'] = dict(method='thread/read', includeTurns=False,
-            worker_exit='confirmed', worker_show_sha256=hashlib.sha256(raw).hexdigest(),
-            thread_id=provider_session, metadata_profile_is_turn_telemetry=False)
-        write_record(record, destination, project)
+            record['capture'] = dict(method='thread/read', includeTurns=False,
+                worker_exit='confirmed', worker_show_sha256=hashlib.sha256(raw).hexdigest(),
+                thread_id=provider_session, metadata_profile_is_turn_telemetry=False)
+            if binding:
+                if binding.check(thread['path']) != (source, source_identity):
+                    raise ValueError('sessions_source_changed')
+                record['capture']['source_mapping'] = binding.provenance()
+            if identity(receipt, file=True) != receipt_identity:
+                raise ValueError('launch_receipt_changed')
+            write_record(record, destination, project)
     return record
 
 
@@ -195,6 +289,7 @@ def main(argv=None):
                  'codex-binary', 'codex-home', 'orca-cli', 'output'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--timeout', type=float, default=60)
+    parser.add_argument('--sessions-root')
     args = parser.parse_args(argv)
     try:
         record = capture(**vars(args))
