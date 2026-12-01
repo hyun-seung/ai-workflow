@@ -1,4 +1,6 @@
 import copy
+from contextlib import redirect_stderr
+import io
 import json
 import multiprocessing
 import os
@@ -35,6 +37,65 @@ def reserve_race(directory,project,number,gate,output):
         ledger.reserve('request_example','op_'+str(number),plan(project),{'max_active_workers':1,'max_dispatches_per_request':4})
         output.put('reserved')
     except (ValueError,OSError):output.put('stopped')
+
+
+class BriefParserTests(unittest.TestCase):
+    def base(self):
+        return ['--project', '/PRIVATE_SENTINEL_PROJECT', '--directory', '/PRIVATE_SENTINEL_LEDGER',
+                'start', '--request-id', 'synthetic', '--operation-id', 'synthetic',
+                '--spec-file', '/PRIVATE_SENTINEL_TASK']
+
+    def private_cases(self):
+        # Every possible non-bare long-option prefix, both split and equals forms.
+        for size in range(3, len('--dispatch-brief') + 1):
+            option = '--dispatch-brief'[:size]
+            for equals in (False, True):
+                selected = [option + '=/PRIVATE_SENTINEL_MANIFEST'] if equals else [option, '/PRIVATE_SENTINEL_MANIFEST']
+                yield self.base() + selected + ['--unknown-private', 'PRIVATE_SENTINEL_VALUE']
+                yield self.base() + [option]  # missing value, or ambiguous option
+                yield self.base() + selected + ['--max-active-workers', 'PRIVATE_SENTINEL_VALUE']
+        yield self.base() + ['--dispatch-brief=/PRIVATE_SENTINEL_MANIFEST', '--dispatch-brief-extra', 'PRIVATE_SENTINEL_VALUE']
+        yield ['--project', '/PRIVATE_SENTINEL_PROJECT', '--directory', '/PRIVATE_SENTINEL_LEDGER',
+               'start', '--dispatch-brie=/PRIVATE_SENTINEL_MANIFEST']  # missing required arguments
+
+    def test_private_parser_errors_precede_ledger_and_native(self):
+        for argv in self.private_cases():
+            with self.subTest(argv=argv), patch.object(dg, 'Ledger') as ledger, patch.object(dg, 'invoke') as native:
+                stderr = io.StringIO()
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                    dg.main(argv)
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(stderr.getvalue(), 'Delegation stopped: brief_invalid_arguments\n')
+                ledger.assert_not_called(); native.assert_not_called()
+
+    def test_actual_cli_private_error_matrix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory).resolve() / 'never-created-ledger'
+            for argv in self.private_cases():
+                argv = list(argv); argv[argv.index('--directory') + 1] = str(ledger)
+                with self.subTest(argv=argv):
+                    r = subprocess.run([sys.executable, '-B', str(Path(dg.__file__).resolve()), *argv],
+                                       capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 2)
+                    self.assertEqual(r.stdout, '')
+                    self.assertEqual(r.stderr, 'Delegation stopped: brief_invalid_arguments\n')
+                    self.assertFalse(ledger.exists())
+
+    def test_legacy_no_brief_valid_abbreviation_and_errors_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve(); project = root / 'project'; project.mkdir()
+            base = [sys.executable, '-B', str(Path(dg.__file__).resolve()), '--proj', str(project),
+                    '--directory', str(root / 'ledger')]
+            env = dict(os.environ, ORCA_AGENT_SESSION_ID='synthetic')
+            r = subprocess.run(base + ['status'], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout)['operations'], {})
+            self.assertEqual(r.stderr, '')
+            r = subprocess.run(base + ['status', '--unknown-legacy', 'LEGACY_VALUE'],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('LEGACY_VALUE', r.stderr)
+            self.assertNotIn('brief_invalid_arguments', r.stderr)
 
 
 class PolicyTests(unittest.TestCase):
@@ -88,6 +149,19 @@ class PolicyTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
+    def test_brief_recheck_does_not_bypass_existing_before_invoke(self):
+        with patch('dispatch_brief.revalidate') as check, patch.object(dg, 'invoke', return_value=(receipt(), 0)):
+            callback = unittest.mock.Mock()
+            brief = {'context': {'project': str(self.project), 'consumer': 'coordinator_example',
+                                'request_id': 'request_example', 'operation_id': 'brief_op',
+                                'role': 'backend', 'actor_id': 'backend-1'}}
+            dg.launch(self.ledger, 'request_example', 'brief_op',
+                      plan(self.project, dispatch_brief=brief, spec_digest=dg.digest('prepared'),
+                           usage_collection={'role': 'backend', 'actor_id': 'backend-1', 'task_title': 'Fixture'}),
+                      'prepared', self.limits, 'unused', before_invoke=callback)
+            self.assertEqual(check.call_count, 2)
+            callback.assert_called_once()
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name).resolve();self.project=self.root/'project';self.project.mkdir()

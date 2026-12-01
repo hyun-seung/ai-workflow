@@ -1,5 +1,74 @@
 # 제한된 작업 준비와 JSON 검사
 
+## 선택적 dispatch brief v1
+
+기존 `dispatch_guard.py ... start --spec-file /absolute/task.txt --dispatch-brief /private/brief.json`
+경로만 새 준비 기능을 호출한다. local/current worktree의 Codex 신규 start와 명시적인
+`--usage-role --usage-actor-id --usage-task-title`이 필요하다. retry/followup, 다른 agent,
+새 worktree, routing-choice와의 조합은 예약·native 제출 전에 거부한다. 옵션을 생략하면
+기존 동작이다. Entry/reserve와 동결 profile, 사용량 등록, Stop/종료/release 절차는 그대로 필요하다.
+
+manifest는 owner `0600`의 정규 파일이며 공통 root·project 밖에 둔다. 모든 경로는
+symlink가 없는 canonical 절대 경로다. 정확한 키만 받는 스키마 예시(가상 값):
+
+```json
+{"schema":1,"root":"/example/common","project":"/example/product",
+ "consumer":"coordinator-session","task":"preparation-1","request_id":"request-1",
+ "operation_id":"operation-1","role":"backend","actor_id":"backend-1",
+ "state_dir":"/example/private/workflow-refresh",
+ "documents":["AGENTS.md","projects/README.md","runtime/global-workflow.md",
+ "runtime/routing-brief.md","runtime/workflow-refresh.md"],
+ "observation":"<exact check observation: 64 lowercase hex>",
+ "artifacts":[{"path":"/example/private/summary.json","sha256":"<64 lowercase hex>",
+ "pointers":["/status","/checks"],"values":false}]}
+```
+
+documents는 core를 모두 포함하는 정렬·중복 없는 선택이다. 필요한 역할/스킬 경로를 추가한다.
+coordinator가 기존 refresh check → 실제 읽기 → 정확한 observation ack를 먼저 수행한다.
+helper는 `workflow_refresh.refresh('check',...)`만 호출하며 ack를 생성하지 않는다.
+consumer는 guard의 coordinator ID, project/request/operation/role/actor는 실제 guard 인자와 일치해야 한다.
+ack 부재, 다른 binding/선택, deferred 또는 현재 관측 불일치는 실패다. 부모 선언은 자식의 읽기 증거가 아니다.
+
+Python `dispatch_brief.prepare(manifest, *, project, consumer, request_id, operation_id, role,
+actor_id, spec_file)`는 `{binding,text}`를 반환한다. 같은 이름의 CLI 필수 인자는
+`--manifest --project --consumer --request-id --operation-id --role --actor-id --spec-file`이다.
+성공 stdout JSON/exit 0, 실패 stdout `{"error":"brief_..."}`/exit 2이며 private 값·예외 원문을 노출하지 않는다.
+주요 코드는 `brief_invalid_input`, `brief_private_required`, `brief_binding_mismatch`,
+`brief_refresh_failed`, `brief_ack_required_or_stale`, `brief_source_hash_mismatch`,
+`brief_source_changed`, `brief_invalid_task`, `brief_output_limit`, `brief_preparation_changed`,
+`brief_invalid_arguments`다. guard 조합 오류는 `brief_unsupported_combination`/`brief_explicit_usage_required`다.
+
+manifest 16 KiB/JSON 깊이 12, task UTF-8 32 KiB, 렌더링 text 64 KiB다. artifacts는 최대 4개,
+각 1 MiB이며 owner0600·root/project 밖의 명시된 JSON 파일만 허용한다. 각 1..8개 pointer(최대
+512문자), 명시 bool values만 받는다. 기존 work_brief 파일 API의 inspect를 keys=4,
+scalar_chars=80으로 호출하고 기존 8 KiB 출력/깊이32/token150000 한도도 적용한다.
+문서는 refresh의 최대32개/각256 KiB/총1 MiB 예약 한도를 재사용한다. task·필수 reference는
+잘라내지 않고 출력 초과 시 실패한다. 지원 데이터만 생략 표시와 scalar preview를 허용한다.
+원본 로그/세션 자동 탐색, 내용의 명령 실행, 전체 문서 삽입은 없다. 민감 정보 자동 탐지는 없으므로
+선택한 private JSON과 pointer의 공유 권한은 호출자가 확인한다.
+
+guard plan의 dispatch_brief는 manifest SHA256, caller context/spec 경로, task SHA256,
+선택 문서 경로·SHA256, source 경로·SHA256·pointer·values, observation, 정확한 렌더링 SHA256/byte 수를
+고정한다. 원래 task 전체와 필수 참조, 추가 자료를 얻는 경로, 별도 지원 데이터가 결정적으로 렌더링되어
+기존 native invoke stdin으로 전달된다. 예약 전과 기존 before_invoke 뒤에 다시 준비·비교한다.
+초기 오류는 dispatch를 소비하지 않는다. 예약 후 오류는 launching custody를 유지하므로 임의로 해제·재제출하지
+말고 기존 guard/native recovery로 확인한다. 동일 operation replay는 두 번째 worker를 제출하지 않는다.
+입력 수정 시 아직 예약하지 않았다면 새 refresh task에서 필요한 읽기/ack와 manifest를 갱신한다.
+이미 예약했다면 정확한 종료·해제와 승인된 새 operation을 사용한다. 기존 ack를 자동 갱신하지 않는다.
+
+이것은 시점별 준비 검사이며 sandbox 보안, 의미 검증, 앱 입력 가로채기나 workflow 완료 증명이 아니다.
+합성/CLI 검사는 실제 worker 사용·토큰 절감 증거가 아니며 실제 native smoke/Stop/usage/종료는 별도 관측한다.
+
+실제 로컬 관측에서는 준비된 전달문과 공식 native Task spec의 일치, 선택 scalar·필수 참조의 수신을
+확인했다. 최초 보고서는 크기 한도로 저장되지 않았고, 같은 Task의 공식 retry에서 간결한 보고서 생성과
+정확한 종료·Stop·SQLite 수입/replay를 확인했다. retry는 원래 compiled Task를 재사용했으며
+`--dispatch-brief`와 retry를 함께 지원한다는 뜻은 아니다. 원래 실패 Dispatch와 미완료 Controller/Entry는
+보존했다. 새 개발 체인의 완주나 토큰·시간 절감은 이 관측으로 입증하지 않는다.
+
+관측 보고서는 판정·관측값·실제 신원·근거 참조·누락만 짧게 남긴다. 문서·로그·전달문 전체를 다시
+복사하지 않고, 독점 파일 생성 전에 직렬화한 UTF-8 byte 수를 확인한다. 크기 초과는 전달 실패와 구분하며
+원래 실패와 사용 횟수를 보존한 공식 복구 절차를 따른다.
+
 네이티브 토큰 실험은 준비 시 공통 criteria와 worker-only 범위, 입력, 모델/effort, 캐시·순서, workflow revision과 알려진 차이를 동결한다. [v3 baseline/candidate 비교](routing-comparison.md)는 서로 겹치지 않는 독립 실행 두 개가 필요하다. 종료 후 정확한 task/dispatch/provider-session을 [명시 캡처](native-record.md)에 전달하고 기존 [trace import/replay](trace-usage.md)를 별도로 실행한다. 미측정 카운터·phase는 null/missing으로 보고하며 전체 작업·조율자·승인 검토 비용과 worker 실험 비용을 구분한다. 과거 단일 턴 브라우저 A/B 시간에서 token interval 두 개를 만들거나 byte를 token으로 환산하지 않는다. 미지원 앱·공급자는 unavailable로 유지한다.
 
 `scripts/work_brief.py`는 명시한 JSON 산출물의 필요한 부분과 준비 선언만 읽는 보조 도구다. 새 launcher·Controller gate·증거 보관 시스템이 아니며 작업 완료, 의미상 영향 범위, 실제 검사 수행이나 증거 진위를 판정하지 않는다. 원문 provider 세션/로그 처리, worker 호출, 네트워크, 파일 쓰기, 디렉터리 탐색은 하지 않는다.

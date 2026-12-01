@@ -61,4 +61,11 @@ UI 명시 계획에는 [plan v3 엄격 UI 계약](../runtime/development-workflo
 
 ## 결과 요청
 
+선택적 `dispatch_brief`: <기존 guard start의 `--dispatch-brief` private owner0600 manifest 절대 경로.
+[v1 계약](../runtime/work-brief.md#선택적-dispatch-brief-v1)에 따라 root/project/consumer/task,
+request/operation/role/actor, core+선택 문서, 실제 읽은 정확한 refresh observation,
+명시 JSON artifact SHA256/pointer/values를 기록한다. 원래 task·필수 참조는 축약하지 않는다.
+worker는 필요한 지침·추가 증거를 참조 경로에서 읽고 미접근은 조율자에게 알린다.
+준비와 native 실행/종료/usage 증거를 구분하며 옵션 생략은 기존 경로다.>
+
 동일한 `task_id`로 `status`, `summary`, `artifacts`, 완료 기준별 `checks`, `remaining`, `usage`를 반환한다. `status`는 `completed / partial / blocked`, `checks`는 `pass / fail / unverified`를 사용한다. 모든 완료 기준이 통과한 경우에만 `completed`로 보고한다. `blocked`이면 `blocker`에 원인·시도한 내용·필요한 조치와 담당자를 적는다. 미측정 사용량은 `unavailable`로 표시한다. 중요한 결정이나 다른 역할의 작업이 필요하면 해당 내용만 추가한다. 함께 전달된 결과 양식이 있으면 그 형식을 따른다.

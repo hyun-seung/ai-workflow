@@ -332,12 +332,26 @@ def invoke_stop(cli, project, dispatch_id):
 
 
 def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_invoke=None):
+    brief = plan.get('dispatch_brief')
+    if brief is not None:
+        from dispatch_brief import revalidate, require
+        context = brief.get('context', {})
+        usage = plan.get('usage_collection', {})
+        require(plan.get('action') == 'start' and plan.get('worktree') == 'current' and
+                plan.get('agent') == 'codex' and context.get('project') == str(ledger.project) and
+                context.get('consumer') == ledger.coordinator and context.get('request_id') == request_id and
+                context.get('operation_id') == operation_id and context.get('role') == usage.get('role') and
+                context.get('actor_id') == usage.get('actor_id') and bool(usage) and
+                plan.get('spec_digest') == digest(text), 'brief_binding_mismatch')
+        revalidate(brief, text)
     operation, fresh = ledger.reserve(request_id, operation_id, plan, limits)
     if not fresh:
         return dict(operation, replay=True)
     try:
         if before_invoke is not None:
             before_invoke()
+        if brief is not None:
+            revalidate(brief, text)
         receipt, code = invoke(cli, plan, text)
     except (OSError, subprocess.TimeoutExpired):
         receipt, code = {'error': {'code': 'transport_outcome_unknown'}}, None
@@ -345,6 +359,10 @@ def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_inv
 
 
 def make_plan(args, ledger):
+    brief_path = getattr(args, 'dispatch_brief', None)
+    if brief_path is not None and (args.command != 'start' or args.worktree != 'current' or
+                                  args.agent != 'codex' or getattr(args, 'routing_choice_file', None)):
+        raise ValueError('brief_unsupported_combination')
     project = Path(args.project).resolve(strict=True)
     if not project.is_dir(): raise ValueError('project_not_directory')
     text = ''
@@ -388,11 +406,35 @@ def make_plan(args, ledger):
         if reservation is None:
             raise ValueError('frozen_development_profile_reservation_required')
         plan['development_profile'] = reservation
+    if brief_path is not None:
+        from dispatch_brief import prepare
+        if 'usage_collection' not in plan:
+            raise ValueError('brief_explicit_usage_required')
+        usage = plan['usage_collection']
+        prepared = prepare(str(brief_path), project=str(project), consumer=ledger.coordinator,
+                           request_id=args.request_id, operation_id=args.operation_id,
+                           role=usage['role'], actor_id=usage['actor_id'],
+                           spec_file=str(Path(args.spec_file).absolute()))
+        plan['dispatch_brief'] = prepared['binding']
+        text = prepared['text']
+        plan['spec_digest'] = digest(text)
     return plan, text
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        if getattr(self, 'brief_errors', False):
+            self.exit(2, 'Delegation stopped: brief_invalid_arguments\n')
+        super().error(message)
+
+
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    p=Parser(description=__doc__)
+    # Argparse accepts unique long-option prefixes, including --prefix=value.
+    # Ambiguous prefixes must also fail privately; bare -- keeps legacy behavior.
+    p.brief_errors = any(len(option) > 2 and '--dispatch-brief'.startswith(option)
+                         for option in (a.partition('=')[0] for a in argv))
     p.add_argument('--project',type=Path,required=True)
     p.add_argument('--directory',type=Path,required=True)
     p.add_argument('--config')
@@ -410,6 +452,7 @@ def main(argv=None):
         q.add_argument('--max-active-workers',type=int)
         q.add_argument('--max-dispatches-per-request',type=int)
         q.add_argument('--spec-file',required=command!='retry')
+        q.add_argument('--dispatch-brief', type=Path)
         q.add_argument('--previous',required=command!='start')
         q.add_argument('--worktree',default='current')
         q.add_argument('--agent',default='codex')
@@ -427,6 +470,8 @@ def main(argv=None):
     q=sub.add_parser('refresh');q.add_argument('--operation-id',required=True)
     q=sub.add_parser('stop');q.add_argument('--operation-id',required=True)
     sub.add_parser('status')
+    for parser in sub.choices.values():
+        parser.brief_errors = p.brief_errors
     args=p.parse_args(argv)
     try:
         coordinator=os.environ.get('ORCA_AGENT_SESSION_ID')
