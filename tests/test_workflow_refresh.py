@@ -1,0 +1,230 @@
+"""Contract tests for local guidance selection, declaration, and preservation."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import workflow_refresh as wr
+
+
+class RefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name).resolve()
+        self.root = self.base / 'common'
+        self.project = self.base / 'project'
+        self.state = self.base / 'workflow-refresh'
+        for p in (self.root, self.project, self.state):
+            p.mkdir(mode=0o700)
+        for name in wr.CORE:
+            self.write(name, 'core ' + name)
+        self.write('roles/backend.md', 'role v1')
+        self.kw = dict(root=self.root, project=self.project, state_dir=self.state,
+                       consumer='chat-A', task='task-1')
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def call(self, action='check', **extra):
+        return wr.refresh(action, **(self.kw | extra))
+
+    def ack(self, **extra):
+        result = self.call(**extra)
+        return self.call('ack', observation=result['observation'], **extra)
+
+    def test_check_is_not_ack_and_replay(self):
+        result = self.call(documents=['roles/backend.md'])
+        self.assertTrue(result['first_use'])
+        self.assertEqual(result['status'], 'read_required')
+        state = json.loads((self.state / 'refresh.json').read_text())
+        self.assertIsNone(state['tasks']['task-1']['acknowledged'])
+        self.assertEqual(self.call()['observation'], result['observation'])
+        ack = self.call('ack', observation=result['observation'])
+        self.assertEqual(ack, self.call('ack', observation=result['observation']))
+        self.assertEqual(self.call()['status'], 'acknowledged')
+        self.assertEqual((self.state / 'refresh.json').stat().st_mode & 0o777, 0o600)
+
+    def test_restart_selection_freeze_defer_next_task(self):
+        self.ack(documents=['roles/backend.md'])
+        before = (self.state / 'refresh.json').read_bytes()
+        self.write('roles/backend.md', 'uncommitted v2')
+        changed = self.call()
+        self.assertEqual(changed['status'], 'deferred')
+        self.assertEqual(changed['read_required'], [])
+        self.assertEqual((self.state / 'refresh.json').read_bytes(), before)
+        next_task = self.call(task='task-2', documents=['roles/backend.md'])
+        self.assertEqual(next_task['documents']['roles/backend.md'], 'changed')
+        self.assertEqual(next_task['read_required'], ['roles/backend.md'])
+        self.assertEqual(self.call(task='task-2')['observation'], next_task['observation'])
+
+    def test_selection_conflict_preserves_history(self):
+        self.call(documents=['roles/backend.md'])
+        before = (self.state / 'refresh.json').read_bytes()
+        with self.assertRaisesRegex(wr.RefreshError, 'selection_conflict'):
+            self.call(documents=[])
+        self.assertEqual((self.state / 'refresh.json').read_bytes(), before)
+
+    def test_stale_ack_before_and_after_frozen(self):
+        result = self.call()
+        self.write('AGENTS.md', 'dirty')
+        with self.assertRaisesRegex(wr.RefreshError, 'stale_observation'):
+            self.call('ack', observation=result['observation'])
+        self.ack()
+        current = self.call()
+        self.write('AGENTS.md', 'dirty again')
+        with self.assertRaisesRegex(wr.RefreshError, 'stale_observation'):
+            self.call('ack', observation=current['observation'])
+
+    def test_new_deleted_missing_irrelevant(self):
+        self.ack(documents=['roles/backend.md'])
+        self.write('unselected.md', 'irrelevant')
+        self.assertEqual(self.call()['status'], 'acknowledged')
+        self.write('roles/new.md', 'explicit new file')
+        (self.root / 'roles/backend.md').unlink()
+        result = self.call(task='task-2', documents=['roles/backend.md', 'roles/new.md', 'missing.md'])
+        self.assertEqual(result['documents']['roles/backend.md'], 'deleted')
+        self.assertEqual(result['documents']['roles/new.md'], 'new')
+        self.assertEqual(result['documents']['missing.md'], 'missing')
+        with self.assertRaisesRegex(wr.RefreshError, 'unreadable_documents'):
+            self.call('ack', task='task-2', observation=result['observation'])
+
+    def test_binding_root_project_consumer(self):
+        self.ack()
+        before = (self.state / 'refresh.json').read_bytes()
+        for field in ('root', 'project', 'consumer'):
+            value = 'chat-B' if field == 'consumer' else self.base / ('other-' + field)
+            if isinstance(value, Path):
+                value.mkdir()
+            with self.subTest(field=field), self.assertRaisesRegex(wr.RefreshError, 'foreign_state'):
+                self.call(**{field: value})
+        self.assertEqual((self.state / 'refresh.json').read_bytes(), before)
+
+    def test_git_head_branch_and_dirty_contents(self):
+        def git(*args):
+            result = subprocess.run(['git', '-C', str(self.root), *args],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        git('init', '-q')
+        git('add', '.')
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture')
+        head = git('rev-parse', 'HEAD')
+        self.ack()
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+            '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'irrelevant revision')
+        git('checkout', '-qb', 'fixture-branch')
+        self.assertNotEqual(git('rev-parse', 'HEAD'), head)
+        self.assertEqual(self.call(task='task-2')['read_required'], [])
+        self.write('AGENTS.md', 'dirty without commit')
+        result = self.call(task='task-2')
+        self.assertEqual(result['documents']['AGENTS.md'], 'changed')
+
+    def test_missing_state_never_acknowledged_and_bad_schema(self):
+        with self.assertRaisesRegex(wr.RefreshError, 'check_required'):
+            self.call('ack', observation='0' * 64)
+        self.call()
+        path = self.state / 'refresh.json'
+        value = json.loads(path.read_text())
+        value['tasks']['task-1']['acknowledged'] = 'forged'
+        path.write_text(json.dumps(value))
+        before = path.read_bytes()
+        with self.assertRaises(wr.RefreshError):
+            self.call()
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_unsafe_documents_and_sources(self):
+        for name in ('../secret.md', '/secret.md', 'roles//x.md', './x.md', 'roles/../x.md', 'x.txt'):
+            with self.subTest(name=name), self.assertRaises(wr.RefreshError):
+                self.call(documents=[name])
+        secret = self.base / 'secret.md'
+        secret.write_text('DO NOT LEAK')
+        (self.root / 'link.md').symlink_to(secret)
+        os.link(secret, self.root / 'hard.md')
+        os.mkfifo(self.root / 'pipe.md')
+        result = self.call(documents=['link.md', 'hard.md', 'pipe.md'])
+        for name in ('link.md', 'hard.md', 'pipe.md'):
+            self.assertEqual(result['documents'][name], 'unreadable')
+        self.assertNotIn('DO NOT LEAK', json.dumps(result))
+        self.assertEqual(secret.read_text(), 'DO NOT LEAK')
+
+    def test_size_and_file_count_bounds(self):
+        self.write('big.md', 'x' * (wr.MAX_FILE + 1))
+        result = self.call(documents=['big.md'])
+        self.assertEqual(result['documents']['big.md'], 'unreadable')
+        with self.assertRaisesRegex(wr.RefreshError, 'document_limit'):
+            self.call(documents=[f'd{i}.md' for i in range(wr.MAX_DOCS)])
+        for i in range(5):
+            self.write(f'large{i}.md', 'x' * wr.MAX_FILE)
+        result = self.call(task='task-2', documents=[f'large{i}.md' for i in range(5)])
+        self.assertIn('unreadable', result['documents'].values())
+
+    def test_invalid_oversized_deep_state_preserved(self):
+        path = self.state / 'refresh.json'
+        for raw in (b'{', b'{"schema":1,"schema":1}', b'[' * 20 + b']' * 20,
+                    b' ' * (wr.MAX_JSON + 1), b'{"x":NaN}', b'{}', b'\xff'):
+            path.write_bytes(raw)
+            path.chmod(0o600)
+            with self.subTest(length=len(raw)), self.assertRaises(wr.RefreshError):
+                self.call()
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_namespace_alias_and_state_safety(self):
+        self.call()
+        path = self.state / 'refresh.json'
+        before = path.read_bytes()
+        protected = self.state / 'entry.json'
+        protected.write_text('protected')
+        with self.assertRaisesRegex(wr.RefreshError, 'not_dedicated'):
+            self.call()
+        self.assertEqual(protected.read_text(), 'protected')
+        protected.unlink()
+        path.chmod(0o644)
+        with self.assertRaises(wr.RefreshError):
+            self.call()
+        self.assertEqual(path.read_bytes(), before)
+        path.unlink()
+        path.symlink_to(self.root / 'AGENTS.md')
+        with self.assertRaises(wr.RefreshError):
+            self.call()
+        self.assertEqual((self.root / 'AGENTS.md').read_text(), 'core AGENTS.md')
+
+    def test_lock_contention(self):
+        from lifecycle_io import locked
+        with locked(self.state / 'refresh.lock', self.project):
+            with self.assertRaises(wr.RefreshError):
+                self.call()
+        self.assertFalse((self.state / 'refresh.json').exists())
+
+    def test_real_cli_initial_ack_restart_and_generic_errors(self):
+        command = [sys.executable, str(Path(wr.__file__)), 'check']
+        for name, value in self.kw.items():
+            command.extend(['--' + name.replace('_', '-'), str(value)])
+        command += ['--document', 'roles/backend.md']
+        first = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(first.returncode, 0, first.stdout)
+        observed = json.loads(first.stdout)['observation']
+        command[2] = 'ack'
+        ack = subprocess.run(command + ['--observation', observed], capture_output=True, text=True)
+        self.assertEqual(ack.returncode, 0, ack.stdout)
+        command[2] = 'check'
+        restarted = subprocess.run(command[:-2], capture_output=True, text=True)
+        self.assertEqual(json.loads(restarted.stdout)['status'], 'acknowledged')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = wr.main(['secret-invalid-argument'])
+        self.assertEqual(code, 2)
+        self.assertNotIn('secret-invalid-argument', out.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main()
