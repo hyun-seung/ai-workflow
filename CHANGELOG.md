@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clarified unknown-version diagnosis and footer reasons, distinguishing legacy task history, current checkout observation, failed checks and actual applied release without rewriting historical records.
+
 ## 0.0.2 — compatible optional result admission; no tagged release
 
 - Added strict machine verdict and separate basis, bound to the original ordinary stage and receipt.

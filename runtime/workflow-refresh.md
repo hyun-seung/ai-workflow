@@ -37,3 +37,18 @@ check/ack에 같은 `--version-aware`를 사용한다. 관측 후 VERSION만 바
 독립 로컬 확인: `python3 /example/ai-workflow/scripts/workflow_version.py --root /example/ai-workflow [--git]`. `local_version(root=..., git=False)`는 release/source/publication/remote_latest를 반환한다. root는 명시해야 하며 cwd는 대상 프로젝트 그대로 둔다. VERSION은 64 bytes 이하 단일 일반 파일, 정상 X.Y.Z와 선택적 마지막 LF만 지원한다. 누락·읽기 실패·링크·oversize·비정상 문법은 missing/unreadable/malformed로 표시하며 CLI 종료 2, 정상은 0이다. 오류에는 원문·개인 경로를 싣지 않는다.
 
 `--git`만 선택적 로컬 exact-root 저장소의 revision과 tracked_dirty를 제한 시간으로 읽는다. 부모 저장소를 채택하지 않으며 untracked는 unverified다. 기본 refresh는 git을 읽지 않는다. publication/remote_latest는 항상 unverified이며 확인된 별도 출처 없이 최신 GitHub라고 주장하지 않는다. [릴리스 규칙](../CHANGELOG.md#release-rules)을 따른다.
+
+## 다른 대화에서 v.unknown이 표시될 때
+
+footer의 버전은 설치된 최신 이름이 아니라 **그 작업이 확인·읽기 선언한 적용 버전**이다. 소스가 갱신되어도 기존 작업의 적용 기록은 자동으로 바뀌지 않는다. unknown만으로 지침 미사용이나 workflow 미실행을 단정하지 않는다. 역할 적용·실제 실행·Controller 완료는 각각의 근거로 확인한다.
+
+| 확인 결과 | 의미와 대응 |
+| --- | --- |
+| 기존 task record에 `release`가 없음 | 버전 기능 이전 또는 version-aware 없이 시작한 이력이다. 나중에 옵션을 붙여도 과거 버전을 만들지 않는다. 다음 **실제 새 논리 작업**에서 version-aware check와 읽기 후 정확한 ack를 연결한다. 숫자를 표시하려고 task ID를 바꾸거나 기존 기록을 삭제하지 않는다. |
+| `release.current`는 readable, `release.applied`는 null | 현재 checkout 확인만으로 적용 선언이 생기지는 않는다. 새 version-aware 작업이면 필요한 문서를 읽고 같은 관측값으로 ack한다. 기존 legacy 작업이면 적용 미확인을 유지하고 현재 관측을 별도로 알린다. |
+| 적용 또는 현재 관측이 missing/unreadable/malformed | 명시한 공통 root의 VERSION 존재·접근·문법과 링크 제한을 확인한다. 프로젝트 버전이나 README 숫자로 대체하지 않는다. |
+| `check`가 `unsafe_state_directory` 또는 `refresh_failed` 등으로 실패 | 확인·ack 성공을 주장하지 않는다. 최초 상태 위치는 Git·공통·대상 프로젝트 밖의 소유자 전용 0700 전용 폴더로 준비하고 다른 보고서를 섞지 않는다. 기존 이력을 지우거나 재귀 권한 변경으로 해결하지 말고 실패 원인과 대상 경계부터 확인한다. |
+| `release.applied.status=readable`인데 응답은 unknown | 도구 결과와 AI의 표시가 어긋난 경우다. 이미 유효한 적용 값을 사용하도록 응답을 바로잡으며 같은 확인·ack를 반복하지 않는다. |
+| 다른 checkout·오래 열린 대화 | 해당 환경이 실제 참조하는 공통 root와 현재 관측을 확인한다. GitHub push는 다른 clone의 pull이나 기존 대화의 새 지침 읽기를 대신하지 않는다. 진행 중 승인·snapshot은 보존한다. |
+
+진단은 해당 대화의 root/consumer/task와 기존 상태를 대상으로 좁힌다. 먼저 `workflow_version.py --root <명시한 공통 checkout>`의 로컬 관측과 기존 refresh 결과를 구분한다. 새 작업의 준비가 필요하면 위 최소 명령에 `--version-aware --summary`를 쓰고 실제 읽기 뒤 ack한다. 매 메시지 조회·전체 역할 재로딩·별도 진단 모델 호출은 추가하지 않는다. 이 표는 가능한 원인과 대응이며, 특정 다른 앱/대화의 실제 연결 검증 결과는 아니다.
