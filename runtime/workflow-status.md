@@ -2,14 +2,14 @@
 
 공통 지침을 적용하는 AI는 답변 끝에 실제 적용과 확인 결과를 한 줄로 표시한다. 사용자가 매번 적용 여부를 묻지 않아도 처리 방식을 알 수 있게 한다. 별도 사전 승인 질문이나 상태 확인용 에이전트를 만들지 않는다. 작업을 시작할 때 안내가 필요하면 예정 사항으로 표현하고, 완료 표시는 결과를 확인한 뒤에만 쓴다.
 
-형식은 `>> ai-workflow : <적용 역할/직접 처리> · <실제 확인 결과>`다. 접두사는 항상 `>> ai-workflow :`로 고정하며, Markdown 인용문으로 변환되지 않도록 화면 출력에서는 `\>\> ai-workflow : ...`처럼 꺾쇠를 이스케이프한다. 이번 요청에 중요한 결과만 고르고 불필요한 항목은 늘이지 않는다. 다음은 가상 예시이며 실행 증거가 아니다.
+형식은 `>> ai-workflow (v.<실제 적용 버전>) : <적용 역할/직접 처리> · <실제 확인 결과>`다. 버전 부분은 실제 관측값이며 접두사는 `>> ai-workflow (v.<실제 적용 버전>) :`로 고정하며, Markdown 인용문으로 변환되지 않도록 화면 출력에서는 `\>\> ai-workflow (v.0.0.1) : ...`처럼 꺾쇠를 이스케이프한다. 이번 요청에 중요한 결과만 고르고 불필요한 항목은 늘이지 않는다. 다음은 가상 예시이며 실행 증거가 아니다.
 
-- 학습 설명: `>> ai-workflow : 튜터 적용 · 도식 제공 · 연관 Q&A 3개`
-- 짧은 후속: `>> ai-workflow : 튜터 적용 · 짧은 후속으로 도식·Q&A 생략`
-- 문서 수정: `>> ai-workflow : 직접 처리 · 링크 자체 확인 · 독립 검토 미수행`
-- 개발: `>> ai-workflow : 역할별 에이전트 실행 · 자동화 시험 통과 · 독립 검토 통과`
-- 대기 중: `>> ai-workflow : 조율 · 개발자 결과 수신 · 독립 검토 대기`
-- 연결 확인 불가: `>> ai-workflow : 적용 미확인: 공통 지침 접근 불가`
+- 학습 설명: `>> ai-workflow (v.<실제 적용 버전>) : 튜터 적용 · 도식 제공 · 연관 Q&A 3개`
+- 짧은 후속: `>> ai-workflow (v.<실제 적용 버전>) : 튜터 적용 · 짧은 후속으로 도식·Q&A 생략`
+- 문서 수정: `>> ai-workflow (v.<실제 적용 버전>) : 직접 처리 · 링크 자체 확인 · 독립 검토 미수행`
+- 개발: `>> ai-workflow (v.<실제 적용 버전>) : 역할별 에이전트 실행 · 자동화 시험 통과 · 독립 검토 통과`
+- 대기 중: `>> ai-workflow (v.<실제 적용 버전>) : 조율 · 개발자 결과 수신 · 독립 검토 대기`
+- 연결 확인 불가: `>> ai-workflow (v.<실제 적용 버전>) : 적용 미확인: 공통 지침 접근 불가`
 
 ## 표시 전 확인
 
@@ -32,8 +32,15 @@
 
 이는 해당 환경의 실제 응답 관측이며 작성자의 자체 확인이다. 모든 주제·계정·앱·기존 대화의 자동 적용, 독립 평가, 개발 컨트롤러·사용량 수집 연결까지 검증한 결과는 아니다. 표시 누락을 앱이 강제로 차단하는 기능도 추가하지 않았다. 실제 대화·개인 경로·설정 백업은 공개 문서에 포함하지 않는다.
 
-역할 계획 경로의 마감은 Entry report의 plan/executions/reused_design/perspectives를 대조한다. 자체 테스트, 시안 산출, 사람 선택, 화면 검토와 독립 기능 검토를 각각 보고하며 pending/unverified/changes_requested/failed/stale/not_performed를 pass로 바꾸지 않는다. `workflow_complete`가 false이면 전체 흐름 완료를 주장하지 않는다. 접두사는 정확히 `>> ai-workflow :`이며 합성 검증 통과를 실제 frontend 파이프라인 실행으로 표현하지 않는다.
+역할 계획 경로의 마감은 Entry report의 plan/executions/reused_design/perspectives를 대조한다. 자체 테스트, 시안 산출, 사람 선택, 화면 검토와 독립 기능 검토를 각각 보고하며 pending/unverified/changes_requested/failed/stale/not_performed를 pass로 바꾸지 않는다. `workflow_complete`가 false이면 전체 흐름 완료를 주장하지 않는다. 접두사는 정확히 `>> ai-workflow (v.<실제 적용 버전>) :`이며 합성 검증 통과를 실제 frontend 파이프라인 실행으로 표현하지 않는다.
 
 생성 시안·설계 참고는 구현 화면 관측과 구별하며 화면 검토 pass의 대체 근거로 쓰지 않는다. report/view에 independence_collision omission이 있으면 해당 visual/functional 상태와 gate는 unverified이고 전체 완료는 false다. workflow_complete=false만 확인하고 같은 검토를 별도로 pass라고 주장하지 않는다.
 
 fresh/reuse 기준 시안 artifact 변경 후에는 report/view의 기존 화면 검토 pass를 stale로 전달한다. 과거 receipt의 pass는 역사적 결과이며 현재 통과 근거로 쓰지 않는다. 시안만 변경됐다면 관련 없는 기능 검토는 유지하고, 미수행·대기·실패·unverified 화면 검토는 승격하지 않는다. independence_collision의 unverified는 시안 stale보다 우선하며 관측은 기존 승인·상태·receipt를 수정하지 않는다.
+
+
+## 릴리스 근거
+
+[VERSION](../VERSION)은 checkout 릴리스 이름의 유일한 원본이다. [로컬 확인](workflow-refresh.md#버전과-짧은-출력)의 release.applied를 사용한다. 실제 0.0.1을 관측·적용한 경우 화면 텍스트는 `\>\> ai-workflow (v.0.0.1) : 백엔드 · 자체 검사 통과 · 공개 미확인`이다. 숫자를 예시나 README에서 복사하지 않는다. 미관측·legacy 작업은 `\>\> ai-workflow (v.unknown) : 직접 처리 · 적용 버전 미확인`이다.
+
+같은 작업에서 applied=0.0.1/current=0.0.2라면 접두사는 v.0.0.1로 유지하고 `현재 0.0.2 · 변경 유예`를 덧붙인다. 확인만 하고 ack하지 않았다면 applied는 없으므로 v.unknown과 `현재 관측 0.0.1 · 확인만`을 표시한다. 선택 문서 해시가 달라졌으면 같은 버전이어도 변경 유예를 보고한다. 선택적 git 관측에서 tracked_dirty=true이면 `로컬 tracked 변경`을 표시하며 untracked/공개/원격 최신은 확인하지 않았음을 유지한다. git을 읽지 않았다면 clean이라고 쓰지 않는다. 앱 강제 배지나 모든 앱 자동 갱신 증명이 아니다.

@@ -46,3 +46,6 @@ https://github.com/hyun-seung/ai-workflow
 - [기능·운영 참고](REFERENCE.md): 전체 문서 목록, CLI 사용법, 설정 우선순위와 개발 검증
 - [현재 구현 상태와 다음 작업](runtime/harness-roadmap.md)
 - [공통 원칙](AGENTS.md) · [공개·비공개 기준](principles/privacy.md)
+
+
+릴리스 이름은 실제 checkout의 [VERSION](VERSION), 변경·공개 절차는 [CHANGELOG](CHANGELOG.md)에서 관리한다. 새 논리 작업에는 [짧은 갱신 확인](runtime/workflow-refresh.md#버전과-짧은-출력)을 쓰고 [상태 줄](runtime/workflow-status.md#릴리스-근거)에 실제 적용 버전을 표시한다. 로컬 릴리스 이름은 원격 최신·공개 증명이 아니다.

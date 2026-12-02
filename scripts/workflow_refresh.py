@@ -10,6 +10,7 @@ import stat
 import sys
 
 from lifecycle_io import digest, locked, save
+from workflow_version import observe_version, valid_observation
 
 CORE = ('AGENTS.md', 'projects/README.md', 'runtime/routing-brief.md',
         'runtime/global-workflow.md', 'runtime/workflow-refresh.md')
@@ -134,7 +135,10 @@ def validate_state(value, binding):
         fail('invalid_or_foreign_state')
     for task, record in value['tasks'].items():
         identifier(task)
-        if not isinstance(record, dict) or set(record) != {'selection', 'detected', 'acknowledged'}:
+        if not isinstance(record, dict) or set(record) not in ({'selection', 'detected', 'acknowledged'},
+                                                     {'selection', 'detected', 'acknowledged', 'release'}):
+            fail('invalid_state')
+        if 'release' in record and not valid_observation(record['release']):
             fail('invalid_state')
         selected = record['selection']
         if (not isinstance(selected, list) or len(selected) > MAX_DOCS or
@@ -151,17 +155,21 @@ def validate_state(value, binding):
             if set(item) != expected or ('sha256' in item and not re.fullmatch('[0-9a-f]{64}', str(item['sha256']))):
                 fail('invalid_state')
         ack = record['acknowledged']
-        if ack is not None and (ack != token(binding, task, detected) or
+        if ack is not None and (ack != token(binding, task, detected, record.get('release')) or
                                 any(v['status'] != 'readable' for v in detected.values())):
             fail('invalid_state')
     return value
 
 
-def token(binding, task, snapshot):
-    return digest({'binding': binding, 'task': task, 'documents': snapshot})
+def token(binding, task, snapshot, release=None):
+    value = {'binding': binding, 'task': task, 'documents': snapshot}
+    if release is not None:
+        value['release'] = release
+    return digest(value)
 
 
-def _refresh(action, *, root, project, consumer, task, state_dir, documents=None, observation=None):
+def _refresh(action, *, root, project, consumer, task, state_dir, documents=None, observation=None,
+             version_aware=False):
     """check detects only; ack requires the token returned by check after reading.
 
     None documents reuses a saved task selection; an explicit differing selection
@@ -211,10 +219,13 @@ def _refresh(action, *, root, project, consumer, task, state_dir, documents=None
                 fail('selection_conflict')
             selected = record['selection']
         current = observe(root, selected)
-        current_token = token(binding, task, current)
+        # Existing tasks never acquire retrospective release evidence.
+        aware = 'release' in record if record is not None else version_aware
+        release = observe_version(root) if aware else None
+        current_token = token(binding, task, current, release)
         if action == 'ack':
             if (not isinstance(observation, str) or record is None or
-                    observation != token(binding, task, record['detected']) or
+                    observation != token(binding, task, record['detected'], record.get('release')) or
                     observation != current_token):
                 fail('stale_observation')
             if any(v['status'] != 'readable' for v in current.values()):
@@ -241,13 +252,19 @@ def _refresh(action, *, root, project, consumer, task, state_dir, documents=None
             frozen = record is not None and record['acknowledged'] is not None
             if not frozen:
                 record = {'selection': selected, 'detected': current, 'acknowledged': None}
+                if aware:
+                    record['release'] = release
                 state['tasks'][task] = record
-            result = {'status': 'deferred' if frozen and current != record['detected'] else
+            result = {'status': 'deferred' if frozen and (current != record['detected'] or release != record.get('release')) else
                       ('acknowledged' if frozen else 'read_required'),
                       'first_use': not previous, 'documents': changes,
                       'read_required': [] if frozen else [p for p in selected if changes[p] != 'unchanged'],
-                      'observation': token(binding, task, record['detected']),
+                      'observation': token(binding, task, record['detected'], record.get('release')),
                       'current_observation': current_token}
+        if aware or version_aware:
+            result['release'] = {'applied': record.get('release') if record['acknowledged'] else None,
+                                 'current': observe_version(root) if not aware else release,
+                                 'publication': 'unverified'}
         encoded = json.dumps(state, sort_keys=True).encode()
         if len(encoded) > MAX_JSON // 2:  # leave room for the atomic writer's indentation
             fail('state_capacity')
@@ -265,6 +282,25 @@ def refresh(action, **kwargs):
         raise RefreshError('refresh_failed') from None
 
 
+def compact(result):
+    """Explicit CLI projection; full API and no-option legacy output are retained."""
+    keys = ('status', 'observation', 'release', 'read_required')
+    value = {k: result[k] for k in keys if k in result}
+    if 'release' in value:
+        value['release'] = dict(value['release'])
+        for name in ('applied', 'current'):
+            item = value['release'][name]
+            if item is not None:
+                value['release'][name] = {k: v for k, v in item.items() if k != 'sha256'}
+    changed = {p: v for p, v in result.get('documents', {}).items() if v != 'unchanged'}
+    if changed:
+        value['changed'] = changed
+    if ('current_observation' in result and
+            result['current_observation'] != result['observation']):
+        value['current_observation'] = result['current_observation']
+    return value
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         fail('invalid_arguments')
@@ -278,7 +314,13 @@ def main(argv=None):
             parser.add_argument('--' + name, required=True)
         parser.add_argument('--document', action='append', dest='documents')
         parser.add_argument('--observation')
-        result = refresh(**vars(parser.parse_args(argv)))
+        parser.add_argument('--version-aware', action='store_true')
+        parser.add_argument('--summary', action='store_true')
+        args = vars(parser.parse_args(argv))
+        summary = args.pop('summary')
+        result = refresh(**args)
+        if summary:
+            result = compact(result)
         print(json.dumps(result, sort_keys=True))
         return 0
     except RefreshError as exc:

@@ -225,6 +225,95 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertNotIn('secret-invalid-argument', out.getvalue())
 
+    def test_version_stale_ack_freeze_and_new_task(self):
+        self.write('VERSION', '0.0.1\n')
+        first = self.call(version_aware=True)
+        self.assertIsNone(first['release']['applied'])
+        self.write('VERSION', '0.0.2\n')
+        with self.assertRaisesRegex(wr.RefreshError, 'stale_observation'):
+            self.call('ack', observation=first['observation'])
+        self.write('VERSION', '0.0.1\n')
+        self.call('ack', observation=first['observation'])
+        before = (self.state / 'refresh.json').read_bytes()
+        self.write('VERSION', '0.0.2\n')
+        result = self.call()
+        self.assertEqual(result['status'], 'deferred')
+        self.assertEqual(result['release']['applied']['version'], '0.0.1')
+        self.assertEqual(result['release']['current']['version'], '0.0.2')
+        self.assertEqual(result['read_required'], [])
+        self.assertEqual(before, (self.state / 'refresh.json').read_bytes())
+        next_task = self.call(task='task-2', version_aware=True)
+        ack = self.call('ack', task='task-2', observation=next_task['observation'])
+        self.assertEqual(ack['release']['applied']['version'], '0.0.2')
+
+    def test_legacy_no_retrospective_release_or_token_changes(self):
+        first = self.call()
+        state = json.loads((self.state / 'refresh.json').read_text())
+        from lifecycle_io import digest
+        record = state['tasks']['task-1']
+        expected = digest({'binding': state['binding'], 'task': 'task-1',
+                           'documents': record['detected']})
+        self.assertEqual(first['observation'], expected)
+        self.call('ack', observation=expected)
+        before = (self.state / 'refresh.json').read_bytes()
+        self.write('VERSION', '0.0.1\n')
+        result = self.call(version_aware=True)
+        self.assertIsNone(result['release']['applied'])
+        self.assertEqual(result['observation'], expected)
+        self.assertEqual(before, (self.state / 'refresh.json').read_bytes())
+        self.assertNotIn('release', self.call())
+        self.assertEqual(self.call('ack', observation=expected)['observation'], expected)
+
+    def test_unknown_release_and_unbumped_document_changes(self):
+        first = self.call(version_aware=True)
+        self.assertEqual(first['release']['current'], {'status': 'missing'})
+        self.call('ack', observation=first['observation'])
+        self.write('VERSION', 'SECRET malformed')
+        self.assertEqual(self.call()['status'], 'deferred')
+        next_task = self.call(task='task-2', version_aware=True)
+        self.assertNotIn('SECRET', json.dumps(next_task))
+        self.call('ack', task='task-2', observation=next_task['observation'])
+        self.write('AGENTS.md', 'unbumped change')
+        self.assertEqual(self.call(task='task-2')['status'], 'deferred')
+        self.assertEqual(self.call(task='task-3', version_aware=True)['read_required'], ['AGENTS.md'])
+
+    def test_real_version_cli_summary_projection_and_replay(self):
+        self.write('VERSION', '0.0.1\n')
+        command = [sys.executable, str(Path(wr.__file__)), 'check', '--version-aware']
+        for name, value in self.kw.items():
+            command.extend(['--' + name.replace('_', '-'), str(value)])
+        def run(extra):
+            result = subprocess.run(command + extra, cwd=self.project, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            return json.loads(result.stdout)
+        full = run([])
+        summary = run(['--summary'])
+        self.assertEqual(summary, wr.compact(full))
+        command[2] = 'ack'
+        ack = run(['--observation', summary['observation'], '--summary'])
+        self.assertEqual(ack['release']['applied']['version'], '0.0.1')
+        command[2] = 'check'
+        full = run([])
+        summary = run(['--summary'])
+        self.assertLess(len(json.dumps(summary)), len(json.dumps(full)))
+        self.assertNotIn('changed', summary)
+        self.assertNotIn('documents', summary)
+
+    def test_invalid_release_state_and_version_missing_before_ack(self):
+        self.write('VERSION', '0.0.1\n')
+        result = self.call(version_aware=True)
+        (self.root / 'VERSION').unlink()
+        with self.assertRaisesRegex(wr.RefreshError, 'stale_observation'):
+            self.call('ack', observation=result['observation'])
+        path = self.state / 'refresh.json'
+        state = json.loads(path.read_text())
+        state['tasks']['task-1']['release']['version'] = 'invented'
+        path.write_text(json.dumps(state))
+        before = path.read_bytes()
+        with self.assertRaisesRegex(wr.RefreshError, 'invalid_state'):
+            self.call()
+        self.assertEqual(path.read_bytes(), before)
+
 
 if __name__ == '__main__':
     unittest.main()
