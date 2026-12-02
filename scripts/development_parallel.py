@@ -5,7 +5,7 @@ Batch v1 reads are exclusive; explicit v2 shares reads, not an OS sandbox.
 """
 import argparse
 import copy
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import itertools
 import json
 import os
@@ -136,6 +136,33 @@ class UnitController(dw.Controller):
     def _guard_concurrency(self):
         return self.manifest['selection']['max_active_workers']
 
+    @contextmanager
+    def _completion_lock(self):
+        if 'result_requirement' not in self.manifest['selection']:
+            with super()._completion_lock():
+                yield
+            return
+        # Same order as admission: Batch, Entry, Controller. Keep all three
+        # through validation, replay and atomic receipt/proof save.
+        entry = Entry(self, self.path.with_suffix('.entry.json'))
+        with locked(self.batch.path.with_suffix('.lock'), self.project):
+            with locked(entry.path.with_suffix('.lock'), self.project):
+                with super()._completion_lock():
+                    yield
+
+    def _pre_complete(self, state):
+        actual = self.batch._read()
+        if ('result_requirement' in actual['selection'] or
+                'result_requirement' in self.manifest['selection']):
+            if actual != self.manifest:
+                raise ValueError('result_batch_completion_selection_conflict')
+            self.batch._child_contract(actual, self.unit, state=state)
+
+    def complete(self, receipt):
+        if 'result_requirement' in self.manifest['selection']:
+            return self._complete(receipt)
+        return super().complete(receipt)
+
     def reserve(self, stage_id, intent):
         entry = Entry(self, self.path.with_suffix('.entry.json'))
         if self._read()['stages'][-1]['intent'] is not None:
@@ -238,6 +265,9 @@ class Batch:
         validate_batch_plan(self.project, m['selection']['plan'], check_files=False)
         if m['concurrency_acceptance']['selection_sha256'] != digest(m['selection']):
             raise ValueError('accepted_batch_scope_changed')
+        from development_result import selection
+        selection(m['selection'].get('result_requirement'), unsupported=any(
+            u['plan'] is not None for u in m['selection']['plan']['units']))
         self._bind(m, create=False)
         return m
 
@@ -268,10 +298,13 @@ class Batch:
             try: os.fsync(directory)
             finally: os.close(directory)
 
-    def propose(self, *, plan: dict, native, max_active_workers, reason, config=None, execution_profiles=None):
+    def propose(self, *, plan: dict, native, max_active_workers, reason, config=None, execution_profiles=None, result_requirement=None):
+        from development_result import selection
+        selection(result_requirement, unsupported=execution_profiles is not None)
         if execution_profiles is not None:
             raise ValueError('explicit_development_profiles_batch_unsupported')
         p = validate_batch_plan(self.project, plan)
+        selection(result_requirement, unsupported=any(u['plan'] is not None for u in p['units']))
         positive(max_active_workers); ref(reason)
         dw.exact(native, 'client status capacity source_ref observer')
         available = native_check({k: native[k] for k in ('status', 'source_ref', 'observer')}, self.binding['coordinator'])
@@ -296,17 +329,25 @@ class Batch:
                          max_active_workers=cap, dependency_width=width(self.project, p['units'], p['version']), reason=reason,
                          decision_maker=h['delegation_decision_maker'], harness_limits=h['limits'],
                          policy=dict(sha256=policy['sha256'], limits=policy['value']))
+        if result_requirement is not None:
+            selection['result_requirement'] = result_requirement
         ready = [u for u in p['units'] if not u['depends_on']]
         return dict(decision='workflow', selection=selection, selection_sha256=digest(selection),
                     ready=compatible(self.project, ready, cap, p['version']))
 
     def enter(self, *, choice, policy_acceptance=None, concurrency_acceptance=None,
               guard_directory=None, **proposal):
+        from development_result import selection as validate_result_selection
+        validate_result_selection(proposal.get('result_requirement'))
         dw.exact(choice, 'mode reason instruction_ref')
         if choice['mode'] == 'direct':
             return dict(decision='direct', workflow_complete=False, review_conflict=True)
         if choice['mode'] != 'workflow': raise ValueError('invalid_choice')
         ref(choice['reason']); ref(choice['instruction_ref'])
+        if self.path.exists() and proposal.get('result_requirement') is None:
+            previous = self._read()
+            if 'result_requirement' in previous['selection']:
+                proposal['result_requirement'] = previous['selection']['result_requirement']
         selection = self.propose(**proposal)
         if selection['decision'] != 'workflow': return selection
         selected = selection['selection']
@@ -353,7 +394,8 @@ class Batch:
                 e.enter(kind='development', choice=choice,
                         native={k: selected['native'][k] for k in ('status', 'source_ref', 'observer')},
                         acceptance={k: selected['plan']['acceptance'][k] for k in u['acceptance_ids']},
-                        files=u['files'], plan=u['plan'], policy_acceptance=policy_acceptance)
+                        files=u['files'], plan=u['plan'], policy_acceptance=policy_acceptance,
+                        **({'result_requirement': selected['result_requirement']} if 'result_requirement' in selected else {}))
             return self._view(m)
 
     def states(self, m):
@@ -370,12 +412,18 @@ class Batch:
         j = e._read()  # Also validates expected binding, controller path and integrity.
         acceptance = {k: m['selection']['plan']['acceptance'][k] for k in unit['acceptance_ids']}
         request = dict(kind='development', acceptance=acceptance, files=unit['files'], review_required=True)
+        if 'result_requirement' in m['selection']:
+            request['result_requirement'] = m['selection']['result_requirement']
         if unit['plan'] is not None: request['plan'] = unit['plan']
         source = dict(path=str(self.project / dw.POLICY), version=dw.POLICY_VERSION,
                       sha256=m['policy_acceptance']['sha256'])
         expected_state = dict(version=3 if unit['plan'] is not None else 2, binding=self.binding,
                               acceptance=acceptance, files=unit['files'], plan=unit['plan'],
                               policy=m['policy_acceptance']['limits'], policy_source=source)
+        if 'result_requirement' in m['selection']:
+            expected_state['result_requirement'] = m['selection']['result_requirement']
+        elif s is not None and 'result_requirement' in s:
+            raise ValueError('result_batch_child_requirement_mismatch')
         expected_entry = dict(binding=self.binding, controller=str(e.c.path.absolute()), request=request,
                               choice=m['choice'], policy_acceptance=m['policy_acceptance'],
                               native={k: m['selection']['native'][k] for k in ('status', 'source_ref', 'observer')},
@@ -568,7 +616,8 @@ class Batch:
         # All requests constrain scheduling. Only this request's reservations and
         # ledger rows constrain its completion; unowned same-request rows count.
         request_occupied = occupied & used
-        return dict(version=1, binding=self.binding, max_active_workers=limits['max_active_workers'],
+        return dict(**({'result_requirement': m['selection']['result_requirement']} if 'result_requirement' in m['selection'] else {}),
+                    version=1, binding=self.binding, max_active_workers=limits['max_active_workers'],
                     occupied_count=len(occupied), request_occupied_count=len(request_occupied),
                     request_operations={op: copy.deepcopy(row) for op, row in data['operations'].items()
                                         if row['request_id'] == self.binding['request_id']},
@@ -620,13 +669,22 @@ class Batch:
             return self.controller(m, unit).attach(stage_id, execution)
 
     def complete(self, *, unit_id, receipt, capture_manifest=None, result_report=None):
-        with locked(self.path.with_suffix('.lock'), self.project):
-            m = self._read(); c = self.controller(m, self._unit(m, unit_id))
+        def submit(c):
             if result_report is not None:
                 if capture_manifest is not None or c.unit['plan'] is not None:
                     raise ValueError('result_unsupported_combination')
                 return c.complete_report(receipt, result_report=result_report)
             return c.complete(receipt) if capture_manifest is None else c.checked_complete(receipt, capture_manifest=capture_manifest)
+
+        with locked(self.path.with_suffix('.lock'), self.project):
+            m = self._read(); c = self.controller(m, self._unit(m, unit_id))
+            if 'result_requirement' in m['selection'] or c._read().get('result_requirement') is not None:
+                self._child_contract(m, c.unit)
+            if 'result_requirement' not in m['selection']:
+                return submit(c)  # Historical paths retain their existing lock.
+        # Selected UnitController owns the full lock boundary, including direct
+        # low-level calls. Do not reacquire the Batch flock while it is held.
+        return submit(c)
 
     def select_design(self, *, unit_id, decision):
         with locked(self.path.with_suffix('.lock'), self.project):
@@ -673,18 +731,42 @@ class Batch:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    import sys
+    arguments = sys.argv[1:] if argv is None else argv
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            if any(token.startswith('--') and token != '--' and
+                   '--result-requirement'.startswith(token.split('=', 1)[0])
+                   for token in arguments):
+                self.exit(2, '{"error":"development_invalid_arguments"}\n')
+            super().error(message)
+    parser = Parser(description=__doc__)
     parser.add_argument('command', choices=('propose', 'enter', 'next', 'reserve', 'attach', 'complete', 'select_design', 'cancel', 'report'))
     for key in ('project', 'request-id', 'coordinator', 'coordinator-actor', 'state'):
         parser.add_argument('--' + key, required=True)
     parser.add_argument('--input')
+    parser.add_argument('--result-requirement', choices=['required'])
     args = parser.parse_args(argv)
     try:
         b = Batch(args.project, args.request_id, args.coordinator, args.state, args.coordinator_actor)
-        output = getattr(b, args.command)(**(read_json(args.input) if args.input else {}))
+        if args.result_requirement is not None:
+            from development_result import read_report
+            if args.command not in ('propose', 'enter'): raise ValueError('result_unsupported_combination')
+            payload = read_report(args.input) if args.input else {}
+            if 'result_requirement' in payload and payload['result_requirement'] != args.result_requirement:
+                raise ValueError('result_frozen_requirement_conflict')
+            payload['result_requirement'] = args.result_requirement
+        else:
+            payload = read_json(args.input) if args.input else {}
+        output = getattr(b, args.command)(**payload)
         print(json.dumps(output, ensure_ascii=False)); return 0
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        print(json.dumps({'error': str(exc)})); return 2
+    except (ValueError, OSError, KeyError, TypeError, RecursionError, AttributeError) as exc:
+        code = str(exc)
+        if args.result_requirement is not None or code.startswith('result_'):
+            import re
+            if not isinstance(exc, ValueError) or not re.fullmatch('[a-z][a-z0-9_]{0,127}', code):
+                code = 'development_invalid_or_unavailable_input'
+        print(json.dumps({'error': code})); return 2
 
 
 if __name__ == '__main__':

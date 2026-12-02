@@ -10,6 +10,59 @@ from trace_closeout import open_artifact
 LIMIT = 65536
 
 
+def selection(value, *, unsupported=False):
+    if value is not None:
+        require(type(value) is str and value == 'required', 'invalid_requirement')
+        require(not unsupported, 'unsupported_combination')
+    return value
+
+
+def proof(receipt, report):
+    from lifecycle_io import digest
+    return dict(canonical_report_sha256=digest(report), receipt_sha256=digest(receipt),
+                **{k: receipt[k] for k in ('stage_id', 'native', 'source_tool', 'terminal')},
+                role=report['role'], verdict=report['verdict'], basis=report['basis'])
+
+
+def status(state):
+    """Check actual completed stages; pending future roles need no invented proof."""
+    from lifecycle_io import digest
+    import re
+    if state.get('result_requirement') is None:
+        return {}
+    selection(state['result_requirement'])
+    proofs = state.get('result_proofs', {})
+    omissions, stages = [], []
+    if not isinstance(proofs, dict):
+        proofs = {}
+        omissions.append('result_proofs_invalid')
+    used = set()
+    for stage in state['stages']:
+        checked = 'pending'
+        if stage['result'] is not None:
+            receipts = [r for r in state['receipts'].values() if r['stage_id'] == stage['id']]
+            checked = 'missing_or_conflicting'
+            if len(receipts) == 1:
+                r = receipts[0]; used.add(r['id']); p = proofs.get(r['id'])
+                expected = dict(receipt_sha256=digest(r), role=stage['role'],
+                                **{k: r[k] for k in ('stage_id', 'native', 'source_tool', 'terminal')})
+                if (isinstance(p, dict) and set(p) == set(expected) | {'canonical_report_sha256', 'verdict', 'basis'}
+                        and all(p.get(k) == v for k, v in expected.items())
+                        and isinstance(p.get('canonical_report_sha256'), str)
+                        and re.fullmatch('[a-f0-9]{64}', p['canonical_report_sha256'])
+                        and type(p.get('basis')) is str and 0 < len(p['basis']) <= 4096 and p['basis'].strip()
+                        and p.get('verdict') in ('pass', 'fail', 'unverified')
+                        and p['canonical_report_sha256'] == digest(dict(version=1, verdict=p['verdict'],
+                            basis=p['basis'], role=stage['role'], receipt_id=r['id'],
+                            **{k: r[k] for k in ('binding', 'stage_id', 'native', 'source_tool', 'terminal', 'result')}))
+                        and r['result'] == stage['result'] and r['native'] == stage['native']):
+                    checked = 'checked'
+            if checked != 'checked': omissions.append('result_proof_missing_or_conflicting:' + stage['id'])
+        stages.append(dict(stage_id=stage['id'], role=stage['role'], status=checked))
+    if set(proofs) - used: omissions.append('result_proof_unowned')
+    return dict(result_requirement='required', checked_results=stages, result_omissions=omissions)
+
+
 def require(condition, code):
     if not condition:
         raise ValueError('result_' + code)

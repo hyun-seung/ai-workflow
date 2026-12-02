@@ -333,3 +333,25 @@ class DevelopmentEntryTests(fixtures.DevelopmentWorkflowTests):
             self.assertEqual(report, io.read_json(fixture.e.path.with_suffix('.report.json')))
             self.assertEqual(state, fixture.state.read_bytes())
             self.assertEqual(journal, fixture.e.path.read_bytes())
+
+    def test_required_entry_resume_and_selection_drift_preserves_journal(self):
+        self.enter(result_requirement='required')
+        self.assertEqual(self.enter()['result_requirement'], 'required')
+        before = self.e.path.read_bytes()
+        with self.assertRaises(ValueError): self.enter(result_requirement='optional')
+        self.assertEqual(before, self.e.path.read_bytes())
+        state = self.c._read(); del state['result_requirement']; del state['result_proofs']; self.c._save(state)
+        with self.assertRaises(ValueError): self.enter()
+        self.assertEqual(before, self.e.path.read_bytes())
+
+    def test_required_report_checks_actual_submission(self):
+        from test_development_result import report_for
+        v = self.enter(result_requirement='required')
+        for session in ('dev', 'review'):
+            v = self.attach(v, execution(session)); r = self.receipt(v)
+            path = self.root / 'checked.json'; path.write_text(json.dumps(report_for(r, v['role'])))
+            v = self.c.complete_report(r, result_report=path)
+        self.assertTrue(self.e.report()['workflow_complete'])
+        state = self.c._read(); state['result_proofs'].pop(r['id']); self.c._save(state)
+        result = self.e.report()
+        self.assertFalse(result['workflow_complete']); self.assertTrue(result['result_omissions'])

@@ -82,3 +82,6 @@ developer 자체 검사 pass 뒤 미래 독립 검토 AC의 unverified는 보존
 원래 AC·role/stage/snapshot·native/source 및 receipt 일치를 상태 변경 전에 검사하고,
 문장형 판정이나 충돌은 오류로 돌려 현재 custody를 유지한다. unchecked fallback과 과거 기록 정정은 하지 않는다.
 내용 검토·Controller 완료·부모 종료/Stop/사용량 마감을 구분하며 지원 범위 밖 조합은 명시 거부한다.
+
+
+새 일반 developer/reviewer 또는 unplanned Batch의 admission 전에 `result_requirement="required"`를 고정한다. 각 역할에 원래 AC와 stage/native/source/receipt binding을 포함한 typed report 책임을 전달하고 complete_report로 제출한다. next/report의 result_omissions를 확인한다. 지원 불가 조합은 알리고 unchecked로 재시도하지 않는다. 과거 요청의 선택·적용 버전과 직접/작은 요청은 유지한다.

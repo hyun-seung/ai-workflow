@@ -89,3 +89,6 @@ developer 자체 검사 pass 뒤 미래 독립 검토 AC의 unverified는 보존
 원래 AC·role/stage/snapshot·native/source 및 receipt 일치를 상태 변경 전에 검사하고,
 문장형 판정이나 충돌은 오류로 돌려 현재 custody를 유지한다. unchecked fallback과 과거 기록 정정은 하지 않는다.
 내용 검토·Controller 완료·부모 종료/Stop/사용량 마감을 구분하며 지원 범위 밖 조합은 명시 거부한다.
+
+
+필수 checked 요청은 기존 typed result report를 complete_report/--result-report로 제출한다. canonical_report_sha256은 동일 읽기에서 검증한 parsed object의 digest이며 raw 파일 hash가 아니다. 실제 admitted stage의 checked_results와 result_omissions를 보고하고 설정만으로 완료를 주장하지 않는다.

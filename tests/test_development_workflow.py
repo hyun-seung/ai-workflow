@@ -518,6 +518,37 @@ class DevelopmentWorkflowTests(unittest.TestCase):
             dw.paths(self.project, ['.hidden/screen.txt'])
 
 
+    def test_required_admission_resume_and_legacy_upgrade_denied(self):
+        v = self.c.begin(**self.args, result_requirement='required')
+        before = self.state.read_bytes()
+        self.assertEqual(self.begin()['stage_id'], v['stage_id'])
+        self.assertEqual(before, self.state.read_bytes())
+        with self.assertRaises(ValueError): self.c.begin(**self.args, result_requirement='optional')
+        self.assertEqual(before, self.state.read_bytes())
+
+    def test_legacy_request_cannot_adopt_required_on_resume(self):
+        self.begin(); before = self.state.read_bytes()
+        with self.assertRaises(ValueError): self.c.begin(**self.args, result_requirement='required')
+        self.assertEqual(before, self.state.read_bytes())
+
+    def test_required_policy_race_reuses_original_admission_lock(self):
+        self.args['result_requirement'] = 'required'
+        self.test_policy_true_to_false_race_never_creates_state()
+
+
+    def test_required_cli_equals_and_rejected_prefix_errors_remain_private(self):
+        base = [sys.executable, str(dw.ROOT / 'scripts/development_workflow.py'), 'begin',
+                '--project', str(self.project), '--request-id', 'request-example', '--coordinator', 'coordinator-example',
+                '--coordinator-actor', 'example/coordinator', '--state', str(self.state)]
+        for flags in (['--result-requirement', 'required'], ['--result-requirement=required'], ['--res=required']):
+            result = subprocess.run(base + flags + ['--private-secret-marker=/private/synthetic-secret'],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(json.loads(result.stderr), {'error': 'development_invalid_arguments'})
+            self.assertEqual(result.stdout, ''); self.assertNotIn('secret', result.stderr)
+            self.assertFalse(self.state.exists())
+
+
 class CheckedCompletionTests(unittest.TestCase):
     # Reuse fixture methods without inheriting and rerunning the legacy test suite.
     setUp = DevelopmentWorkflowTests.setUp
@@ -725,6 +756,8 @@ class CheckedCompletionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('--capture-manifest requires complete', result.stderr)
             self.assertFalse(self.state.parent.exists())
+
+
 
 
 if __name__ == '__main__':

@@ -48,12 +48,13 @@ class ResultTests(unittest.TestCase):
     def submit(self):
         return self.c.complete_report(self.r, result_report=self.file)
 
-    def cli(self, *extra):
+    def cli(self, *extra, omit_report=False):
         f = self.root / 'receipt.json'; f.write_text(json.dumps(self.r))
         return subprocess.run([sys.executable, str(dw.ROOT / 'scripts/development_workflow.py'),
             'complete', '--project', str(self.project), '--request-id', 'request-example',
             '--coordinator', 'coordinator-example', '--coordinator-actor', 'example/coordinator',
-            '--state', str(self.state), '--input', str(f), '--result-report', str(self.file), *extra],
+            '--state', str(self.state), '--input', str(f),
+            *([] if omit_report else ['--result-report', str(self.file)]), *extra],
             capture_output=True, text=True, timeout=10)
 
     def test_typed_success_restart_replay_and_single_read(self):
@@ -267,3 +268,64 @@ class ResultTests(unittest.TestCase):
         r.update(id='future-review-a',stage_id=v['stage_id'],native=v['native']);save('reviewer');reject()
         r['result']['acceptance']['ACfuture']='pass';save('reviewer')
         self.assertEqual(t.batch.complete(unit_id='a',receipt=r,result_report=p)['phase'],'completed')
+
+    def test_required_api_cli_replay_and_corrupt_proof(self):
+        self.args['result_requirement'] = 'required'
+        v = self.start()
+        self.unchanged(lambda: self.c.complete(self.r))
+        self.unchanged(lambda: self.c._complete(self.r))
+        before = self.state.read_bytes()
+        denied = self.cli(omit_report=True)
+        self.assertEqual(denied.returncode, 2)
+        self.assertEqual(json.loads(denied.stdout)['error'], 'result_report_required')
+        self.assertEqual(before, self.state.read_bytes())
+        self.assertEqual(self.cli('--result-report', str(self.file)).returncode, 0)
+        saved = self.state.read_bytes()
+        self.assertEqual(self.cli('--result-report', str(self.file)).returncode, 0)
+        self.assertEqual(saved, self.state.read_bytes())
+        self.assertEqual(self.c.next()['checked_results'][0]['status'], 'checked')
+        self.unchanged(lambda: self.c.complete(self.r))
+        self.report['basis'] = 'Different assertion'; self.write_report()
+        self.unchanged(self.submit)
+        state = self.c._read()
+        state['result_proofs'][self.r['id']]['canonical_report_sha256'] = '0' * 64
+        self.c._save(state)
+        self.assertEqual(self.c.next()['phase'], 'result_proof_required')
+        self.unchanged(self.submit)
+
+    def test_required_selection_types_and_unsupported_before_state(self):
+        for bad in (True, False, 1, {}, [], 'optional', ''):
+            with self.assertRaises(ValueError): self.c.begin(**self.args, result_requirement=bad)
+            self.assertFalse(self.state.exists())
+        for extra in ('plan', 'technical_design', 'execution_profiles', 'verification_only'):
+            with self.assertRaises(ValueError):
+                self.c.begin(**self.args, result_requirement='required', **{extra: {}})
+            self.assertFalse(self.state.exists())
+
+    def test_required_future_review_handoff_and_missing_map(self):
+        self.args['result_requirement'] = 'required'; self.start()
+        self.r['result']['acceptance']['AC2'] = 'unverified'
+        self.report = report_for(self.r, 'developer'); self.write_report()
+        self.assertEqual(self.submit()['role'], 'reviewer')
+        state = self.c._read(); del state['result_proofs']; self.c._save(state)
+        self.assertTrue(self.c.next()['result_omissions'])
+        self.unchanged(lambda: self.c.reserve(state['stages'][-1]['id'], dw.intent_for(execution('reviewer'))))
+
+    def test_required_actual_cli_admission_bounded_and_frozen(self):
+        source = self.root / 'admission.json'
+        command = [sys.executable, str(dw.ROOT / 'scripts/development_workflow.py'),
+            'begin', '--project', str(self.project), '--request-id', 'request-example',
+            '--coordinator', 'coordinator-example', '--coordinator-actor', 'example/coordinator',
+            '--state', str(self.state), '--input', str(source), '--result-requirement', 'required']
+        for raw in ('{"kind":"development","kind":"small_change"}', '[' * 80 + '0' + ']' * 80, 'x' * 65537):
+            source.write_text(raw)
+            denied = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual(denied.returncode, 2); self.assertFalse(self.state.exists())
+            self.assertEqual(json.loads(denied.stdout)['error'], 'result_invalid_or_unavailable_input')
+        source.write_text(json.dumps(self.args))
+        accepted = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertEqual(accepted.returncode, 0, accepted.stdout)
+        self.assertEqual(json.loads(accepted.stdout)['result_requirement'], 'required')
+        before = self.state.read_bytes()
+        again = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertEqual(again.returncode, 0); self.assertEqual(before, self.state.read_bytes())

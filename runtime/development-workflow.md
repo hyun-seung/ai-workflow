@@ -538,3 +538,18 @@ reviewer의 pass는 원래 모든 AC pass가 필요하므로 같은 unverified A
 입력 내용 검증은 출처 인증이 아니며 기존 native/독립성/한도 gate를 대신하지 않는다.
 독립 내용 검토, Controller 완료, 부모의 native 종료/Stop/사용량/SQLite/정책 복원은 각각 보고한다.
 새 checker로 실행하기 전의 bootstrap이나 과거 실패를 소급 통과로 쓰지 않는다.
+
+
+## Required checked-result admission (0.0.3)
+
+현재 AI는 새 eligible workflow의 admission 전에 `result_requirement="required"`를 선택한다. API: `Controller.begin`, `Entry.enter`, `Batch.propose`/`Batch.enter`의 선택 인자다. CLI는 `development_workflow.py begin|entry --result-requirement required --input <JSON>` 및 `development_parallel.py propose|enter --result-requirement required --input <JSON>`를 지원한다. JSON API 키도 동일하다. 선택과 원래 Batch selection hash는 launch 전에 저장하며 resume의 생략은 저장된 required를 유지한다. 다른 명시 값, 과거 omitted 요청의 late adoption, 선택 변경은 거절한다.
+
+완료에는 기존 `Controller.complete_report(receipt, result_report=path)` 또는 `development_workflow.py complete --result-report <JSON>`를 쓴다. Batch는 `complete(unit_id=..., receipt=..., result_report=path)`/complete 입력 JSON의 동일 키를 쓴다. required에서 raw complete/_complete 및 report 없는 replay는 mutation 전에 거절한다. 동일 receipt와 동일 report replay는 상태를 쓰지 않는다. typed report의 기존 version/verdict/basis/role/receipt_id/binding/stage_id/native/source_tool/terminal/result 계약을 유지한다. 개발자 self_test pass는 정확한 후속 검토 AC unverified를 보존할 수 있고, 최종 검토는 모든 원래 AC pass와 required unresolved 없음이 필요하다.
+
+state v2의 선택 필드 `result_requirement`와 `result_proofs`(receipt ID map)를 원래 결과와 원자 저장한다. proof 필드는 canonical_report_sha256, receipt_sha256, stage_id, native, source_tool, terminal, role, verdict, basis다. 두 digest는 canonical parsed-object SHA256이며 raw-file hash가 아니다. report를 다시 읽지 않는다. 원래 receipt의 binding/result/identity와 retained basis/verdict로 digest를 재검사한다. 이는 조율자 assertion consistency이며 서명·인증이 아니다.
+
+선택한 next/Entry report는 result_requirement, checked_results(stage_id/role/status: pending, checked, missing_or_conflicting), result_omissions를 노출한다. 결과가 실제 제출된 stage만 proof가 필요하다. 누락·충돌은 result_proof_required 또는 보고서 omission으로 드러나고 완료·다음 예약·Batch 선행 완료를 막는다. custody와 과거 bytes는 복구 명목으로 수정하지 않는다. Batch는 원래 manifest 선택과 recovered Entry/Controller를 비교하고 기존 predecessor/ledger 잠금을 유지한다.
+
+기본 API 생략은 기존 unchecked 동작과 output/state bytes를 유지한다. 직접/작은 요청은 직접 처리한다. explicit required와 UI/role plan/capture/technical design/explicit execution profile/verification-only continuation 조합은 지원하지 않으며 admission 전에 거절한다. unselected 기존 경로는 유지한다. 지원 불가를 unchecked fallback으로 바꾸지 않는다. 전역 모델·effort·권한·한도 기본값이나 앱 입력 자동 처리를 바꾸지 않는다. 기존 작업의 applied version을 소급 갱신하지 않는다.
+
+Required Batch 완료는 Batch → 자식 Entry → Controller 잠금을 receipt/proof 저장과 replay 확인까지 유지한다. 잠금 안에서 원래 manifest 및 자식 계약을 다시 검사하며 direct UnitController completion도 같은 경계를 쓴다. 사전 검사 뒤 coherent 자식 선택 변경은 unchecked/checked 모두 저장 전에 거절한다. Batch CLI의 required 선택은 separate/equal/허용 축약형 모두 고정 JSON argument 오류를 쓰며, ordinary CLI는 축약을 허용하지 않고 고정 오류를 유지한다.

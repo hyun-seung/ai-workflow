@@ -65,7 +65,10 @@ class Entry:
             os.close(directory)
 
     def _request(self, kind, acceptance, files, review_required, plan=None, execution_profiles=None,
-                 verification_only=None, technical_design=None):
+                 verification_only=None, technical_design=None, result_requirement=None):
+        from development_result import selection
+        selection(result_requirement, unsupported=any(x is not None for x in
+                  (plan, execution_profiles, verification_only, technical_design)))
         dw.direct_request(kind, False, None)
         if type(review_required) is not bool:
             raise ValueError('boolean_required')
@@ -75,6 +78,8 @@ class Entry:
             dw.text(k); dw.text(v)
         request = dict(kind=kind, acceptance=acceptance, files=dw.paths(self.c.project, files),
                        review_required=review_required)
+        if result_requirement is not None:
+            request['result_requirement'] = result_requirement
         if technical_design is not None:
             from development_design import validate_selection
             if plan is not None or execution_profiles is not None or verification_only is not None:
@@ -110,7 +115,10 @@ class Entry:
         return candidate['value']['enabled']
 
     def enter(self, *, kind, choice, native, acceptance, files, review_required=True,
-              policy_acceptance=None, plan=None, execution_profiles=None, verification_only=None, technical_design=None):
+              policy_acceptance=None, plan=None, execution_profiles=None, verification_only=None, technical_design=None, result_requirement=None):
+        from development_result import selection
+        selection(result_requirement, unsupported=any(x is not None for x in
+                  (plan, execution_profiles, verification_only, technical_design)))
         self._choice(choice)
         available = native_check(native, self.c.binding['coordinator'])
         if technical_design is not None:
@@ -122,7 +130,7 @@ class Entry:
         # Small/conversation requests can stay stateless and avoid policy/role reads.
         if kind in ('conversation', 'small_change') and not self.path.exists():
             return dw.decision(self.c.project, kind, direct=choice['mode'] == 'direct', native_available=available)
-        request = self._request(kind, acceptance, files, review_required, plan, execution_profiles, technical_design=technical_design)
+        request = self._request(kind, acceptance, files, review_required, plan, execution_profiles, technical_design=technical_design, result_requirement=result_requirement)
         if execution_profiles is not None and choice['mode'] == 'workflow':
             from development_profiles import availability
             status = availability(execution_profiles)
@@ -137,6 +145,8 @@ class Entry:
         with locked(self.path.with_suffix('.lock'), self.c.project):
             if self.path.exists():
                 j = self._read()
+                if result_requirement is None and 'result_requirement' in j['request']:
+                    request['result_requirement'] = j['request']['result_requirement']
                 if j['request'] != request or j['choice'] != choice:
                     raise ValueError('entry_scope_choice_conflict_use_new_request')
                 if policy_acceptance is None:
@@ -149,6 +159,11 @@ class Entry:
                          native=native, policy_observation=None,
                          observation='late_observation' if self.c.path.exists() else 'before_controller',
                          created=now(), updated=None, integrity=None)
+            if self.c.path.exists():
+                with locked(self.c.path.with_suffix('.lock'), self.c.project):
+                    saved = self.c._read()
+                    if saved.get('result_requirement') != request.get('result_requirement'):
+                        raise ValueError('result_entry_controller_requirement_mismatch')
             policy_acceptance = copy.deepcopy(policy_acceptance)
             accepted = self._accepted(policy_acceptance, candidate)
             j.update(policy_acceptance=policy_acceptance, native=copy.deepcopy(native),
@@ -166,6 +181,8 @@ class Entry:
             if self.c.path.exists():
                 with locked(self.c.path.with_suffix('.lock'), self.c.project):
                     s = self.c._read()
+                    if s.get('result_requirement') != request.get('result_requirement'):
+                        raise ValueError('result_entry_controller_requirement_mismatch')
                     if s.get('technical_design') != request.get('technical_design'):
                         raise ValueError('technical_design_entry_controller_mismatch')
                     if s.get('plan') != request.get('plan'):
@@ -186,6 +203,7 @@ class Entry:
                                 expected_policy={k: copy.deepcopy(policy_acceptance[k]) for k in ('sha256', 'limits')},
                                 execution_profiles=request.get('execution_profiles'),
                                 profile_entry=str(self.path.absolute()) if execution_profiles is not None else None,
+                                **({'result_requirement': request['result_requirement']} if 'result_requirement' in request else {}),
                                 **({'technical_design': technical_design} if technical_design is not None else {}),
                                 **({'plan': plan} if plan is not None else {}))
 
@@ -268,6 +286,12 @@ class Entry:
                 return self._report_save(output)
             with locked(self.c.path.with_suffix('.lock'), self.c.project):
                 s = self.c._read()
+                if j and s.get('result_requirement') != j['request'].get('result_requirement'):
+                    raise ValueError('result_entry_controller_requirement_mismatch')
+                from development_result import status
+                checked = status(s)
+                output.update(checked)
+                output['omissions'].extend(checked.get('result_omissions', []))
                 if j and s.get('technical_design') != j['request'].get('technical_design'):
                     raise ValueError('technical_design_entry_controller_mismatch')
                 if j and (s['acceptance'] != j['request']['acceptance'] or s['files'] != j['request']['files']):

@@ -193,11 +193,15 @@ class LegacyController:
             raise ValueError('unsupported_workflow_schema_preserve_original_no_migration')
         exact(s, 'version binding policy policy_source acceptance files phase round stages receipts integrity' +
               (' execution_profiles' if 'execution_profiles' in s else '') +
-              (' technical_design' if 'technical_design' in s else ''))
+              (' technical_design' if 'technical_design' in s else '') +
+              (' result_requirement' if 'result_requirement' in s else '') +
+              (' result_proofs' if 'result_proofs' in s else ''))
         if type(s['version']) is not int or s['version'] != VERSION or s['binding'] != self.binding:
             raise ValueError('workflow_binding_mismatch')
         if s['integrity'] != digest({k: v for k, v in s.items() if k != 'integrity'}):
             raise ValueError('state_integrity_mismatch')
+        from development_result import selection
+        selection(s.get('result_requirement'))
         policy(s['policy'])
         exact(s['policy_source'], 'path version sha256')
         if (s['policy_source']['path'] != str(self.project / POLICY) or
@@ -267,7 +271,9 @@ class LegacyController:
         s['phase'] = 'ready'
 
     def begin(self, *, kind, direct, native_available, acceptance, files, expected_policy=None,
-              execution_profiles=None, profile_entry=None, technical_design=None):
+              execution_profiles=None, profile_entry=None, technical_design=None, result_requirement=None):
+        from development_result import selection
+        selection(result_requirement, unsupported=execution_profiles is not None or technical_design is not None)
         from development_design import validate_selection
         if technical_design is not None:
             technical_design = copy.deepcopy(validate_selection(technical_design, acceptance))
@@ -300,6 +306,8 @@ class LegacyController:
             new = not self.path.exists()
             if not new:
                 s = self._read()
+                if result_requirement is not None and s.get('result_requirement') != result_requirement:
+                    raise ValueError('result_frozen_requirement_conflict')
                 if (s['acceptance'], s['files']) != (acceptance, files):
                     raise ValueError('begin_conflict')
                 if s.get('technical_design') != technical_design:
@@ -326,6 +334,8 @@ class LegacyController:
                     if actual['value']['max_dispatches'] < (4 if technical_design['mode'] == 'required' else 2):
                         raise ValueError('technical_design_dispatch_budget_insufficient')
                     s['technical_design'] = technical_design
+            if new and result_requirement is not None:
+                s.update(result_requirement=result_requirement, result_proofs={})
             from development_profiles import admit
             pending = admit(self, s, execution_profiles, profile_entry, new=new)
             if pending is not None: return pending
@@ -338,6 +348,9 @@ class LegacyController:
         intent = copy.deepcopy(validate_intent(intent))
         with locked(self.path.with_suffix('.lock'), self.project):
             s = self._read(); stage = s['stages'][-1]
+            from development_result import status
+            if status(s).get('result_omissions'):
+                raise ValueError('result_proof_missing_or_conflicting')
             if stage['id'] != stage_id or s['phase'] not in ('ready', 'running', 'cancel_pending'):
                 raise ValueError('stale_stage')
             if stage['intent'] is not None:
@@ -443,21 +456,34 @@ class LegacyController:
     def complete(self, receipt):
         return self._complete(receipt)
 
+    def _completion_lock(self):
+        return locked(self.path.with_suffix('.lock'), self.project)
+
     def _complete(self, receipt, report=None):
         receipt = copy.deepcopy(receipt)
+        report = copy.deepcopy(report)
         exact(receipt, 'id binding stage_id native observer source_tool terminal result')
         text(receipt['id']); text(receipt['source_tool']); native(receipt['native'])
         if receipt['binding'] != self.binding or receipt['observer'] != self.binding['coordinator']:
             raise ValueError('receipt_binding_mismatch')
         if receipt['terminal'] not in ('succeeded', 'failed', 'cancelled', 'stopped'):
             raise ValueError('coordinator_observed_terminal_required')
-        with locked(self.path.with_suffix('.lock'), self.project):
+        with self._completion_lock():
             s = self._read()
+            if hasattr(self, '_pre_complete'):
+                self._pre_complete(s)
+            from development_result import status, proof
+            if s.get('result_requirement') is not None and report is None:
+                raise ValueError('result_report_required')
+            if status(s).get('result_omissions'):
+                raise ValueError('result_proof_missing_or_conflicting')
             if report is not None:
                 from development_result import validate_submission
                 validate_submission(self, s, receipt, report)
             old = s['receipts'].get(receipt['id'])
             if old is not None:
+                if s.get('result_requirement') is not None and s['result_proofs'].get(receipt['id']) != proof(receipt, report):
+                    raise ValueError('result_conflicting_report_replay')
                 if old != receipt:
                     raise ValueError('conflicting_receipt_replay')
                 return self._view(s)
@@ -515,6 +541,8 @@ class LegacyController:
                     self._stage(s, 'developer')
             stage['result'] = result
             s['receipts'][receipt['id']] = receipt
+            if s.get('result_requirement') is not None:
+                s['result_proofs'][receipt['id']] = proof(receipt, report)
             self._save(s)
             return self._view(s)
 
@@ -551,7 +579,9 @@ class LegacyController:
                       if last_review else [])
         if role == 'developer' and s['round'] > 0 and s['phase'] == 'ready':
             action += '; pass original AC, last_review and unresolved_required_findings to developer for correction'
-        return dict(version=VERSION, binding=s['binding'], phase=s['phase'], role=role,
+        from development_result import status
+        checked = status(s)
+        return dict(**checked, version=VERSION, binding=s['binding'], phase=('result_proof_required' if checked.get('result_omissions') else s['phase']), role=role,
                     launch_intent=copy.deepcopy(stage['intent']), launch_permission='none',
                     last_review=last_review, unresolved_required_findings=unresolved,
                     stage_id=stage['id'], attempt=stage['attempt'], native_action=action,
@@ -570,6 +600,14 @@ from development_design import DesignMixin
 
 
 class Controller(DesignMixin, ReviewMixin, ProfileMixin, PlanMixin, LegacyController):
+    def begin(self, *, result_requirement=None, **kwargs):
+        from development_result import selection
+        selection(result_requirement, unsupported=any(kwargs.get(k) is not None for k in
+                  ('plan', 'technical_design', 'execution_profiles', 'verification_only')))
+        if result_requirement is not None:
+            kwargs['result_requirement'] = result_requirement
+        return super().begin(**kwargs)
+
     def complete_report(self, receipt, *, result_report):
         """Read once, then admit inside the existing ordinary completion lock."""
         from development_result import read_report
@@ -587,6 +625,8 @@ class Controller(DesignMixin, ReviewMixin, ProfileMixin, PlanMixin, LegacyContro
 
         Replays revalidate current files; no certification is stored or cached.
         """
+        if self.path.exists() and self._read().get('result_requirement') is not None:
+            raise ValueError('result_unsupported_combination')
         from ui_capture_evidence import check_manifest
         receipt = copy.deepcopy(receipt)
         if not isinstance(receipt, dict) or not isinstance(receipt.get('result'), dict):
@@ -634,17 +674,24 @@ def main(argv=None):
     parser.add_argument('--input', help='JSON object with API keyword arguments (receipt itself for complete)')
     parser.add_argument('--capture-manifest', help='complete only: opt-in current PNG capture preflight')
     parser.add_argument('--result-report', help='complete only: strict ordinary result report JSON')
+    parser.add_argument('--result-requirement', choices=['required'], help='begin/entry only: freeze checked completion')
     args = parser.parse_args(argv)
+    if args.result_requirement is not None and args.command not in ('begin', 'entry'):
+        parser.error('unsupported_result_requirement_combination')
     if args.result_report is not None and (args.command != 'complete' or args.capture_manifest is not None):
         parser.error('unsupported_result_report_combination')
     if args.capture_manifest is not None and args.command != 'complete':
         parser.error('--capture-manifest requires complete')
     try:
-        if args.result_report is not None:
+        if args.result_report is not None or args.result_requirement is not None:
             from development_result import read_report
             payload = read_report(args.input) if args.input else {}
         else:
             payload = read_json(args.input) if args.input else {}
+        if args.result_requirement is not None:
+            if 'result_requirement' in payload and payload['result_requirement'] != args.result_requirement:
+                raise ValueError('result_frozen_requirement_conflict')
+            payload['result_requirement'] = args.result_requirement
         if args.command == 'decision':
             exact(payload, 'kind direct native_available')
             output = decision(args.project, **payload)

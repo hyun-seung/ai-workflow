@@ -4,6 +4,14 @@
 
 - Clarified unknown-version diagnosis and footer reasons, distinguishing legacy task history, current checkout observation, failed checks and actual applied release without rewriting historical records.
 
+## 0.0.3 — compatible checked-result requirement; no tagged release
+
+- Optional `result_requirement="required"` freezes checked completion at new ordinary Entry/Controller or unplanned Batch admission, retaining omission behavior and historical applied versions.
+- Required submissions retain canonical parsed-report and receipt digests atomically; next/Entry/Batch report actual stage proof omissions and block dependent admission.
+- Explicit unsupported combinations reject; native defaults, permissions, quotas and independent review gates remain unchanged. This is coordinator assertion consistency, not authentication or an app interceptor.
+- Rechecked the original Batch selection under the completion locks and fixed private CLI errors for separate, equals and accepted-prefix option forms; 131 focused methods and 14 independent recheck methods passed.
+- Verified fresh required-mode admission through two actual read-only roles: omitted reports reject without changing control records, checked submissions retain proof, and identical replay preserves records. Six exact native closures, registered Stop collection, SQLite import/replay and original-policy restoration were checked separately; app-wide enforcement and token savings remain unverified.
+
 ## 0.0.2 — compatible optional result admission; no tagged release
 
 - Added strict machine verdict and separate basis, bound to the original ordinary stage and receipt.

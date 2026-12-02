@@ -1117,4 +1117,135 @@ class FilesystemAliasBatchTests(unittest.TestCase):
         self.assertEqual(self.batch.cancel()['a']['native'], a['native'])
 
 
+    def test_required_batch_resume_coherent_child_downgrade_and_custody(self):
+        self.args['result_requirement'] = 'required'; self.enter()
+        args = dict(self.args); del args['result_requirement']
+        self.batch.enter(**args, choice=self.choice, guard_directory=str(self.root / 'guard'))
+        v = self.launch('a'); m = self.batch._read(); u = self.batch._unit(m, 'a'); e = self.batch.entry(m, u)
+        before = e.c.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'result_report_required'): self.finish('a', v)
+        self.assertEqual(before, e.c.path.read_bytes())
+        state = e.c._read(); del state['result_requirement']; del state['result_proofs']; e.c._save(state)
+        journal = e._read(); del journal['request']['result_requirement']; e._save(journal)
+        view = self.batch.next()
+        self.assertFalse(self.batch.report()['workflow_complete'])
+        self.assertGreater(view['request_occupied_count'], 0)
+        with self.assertRaises(ValueError): self.finish('a', v)
+
+    def test_required_batch_predecessor_proof_missing_blocks_launch(self):
+        from test_development_result import report_for
+        self.units[1]['depends_on'] = ['a']
+        self.args['result_requirement'] = 'required'; self.enter()
+        for session in ('dev', 'review'):
+            v = self.launch('a', session)
+            result = dict(outcome='pass', self_test='pass', snapshot=dw.snapshot(self.project, v['files']),
+                          acceptance={k: 'pass' for k in v['acceptance']}, findings=[])
+            r = dict(id='checked-' + session, binding=v['binding'], stage_id=v['stage_id'], native=v['native'],
+                     observer='coordinator-example', source_tool='synthetic-status', terminal='succeeded', result=result)
+            p = self.root / 'checked.json'; p.write_text(json.dumps(report_for(r, v['role'])))
+            self.batch.complete(unit_id='a', receipt=r, result_report=p)
+            self.release(v['native']['guard_operation_id'])
+        m = self.batch._read(); e = self.batch.entry(m, self.batch._unit(m, 'a'))
+        state = e.c._read(); state['result_proofs'].clear(); e.c._save(state)
+        before = self.batch.controller(m, self.batch._unit(m, 'b')).path.read_bytes()
+        with self.assertRaises(ValueError): self.batch.reserve(unit_id='b')
+        self.assertEqual(before, self.batch.controller(m, self.batch._unit(m, 'b')).path.read_bytes())
+
+
+class RequiredCompletionBoundaryTests(unittest.TestCase):
+    def fixture(self):
+        t = ParallelTests(); t.setUp(); self.addCleanup(t.doCleanups)
+        t.args['result_requirement'] = 'required'; t.enter()
+        v = t.launch('a'); m = t.batch._read(); u = t.batch._unit(m, 'a'); e = t.batch.entry(m, u)
+        r = dict(id='checked-completion', binding=v['binding'], stage_id=v['stage_id'], native=v['native'],
+                 observer='coordinator-example', source_tool='synthetic-status', terminal='succeeded',
+                 result=dict(outcome='pass', self_test='pass', snapshot=dw.snapshot(t.project, v['files']),
+                             acceptance={k: 'pass' for k in v['acceptance']}, findings=[]))
+        from test_development_result import report_for
+        p = t.root / 'report.json'; p.write_text(json.dumps(report_for(r, v['role'])))
+        return t, e, r, p
+
+    def downgrade(self, e):
+        state = e.c._read(); state.pop('result_requirement'); state.pop('result_proofs'); e.c._save(state)
+        journal = e._read(); journal['request'].pop('result_requirement'); e._save(journal)
+
+    def evidence(self, t, e):
+        return {p: p.read_bytes() for p in (t.batch.path, e.path, e.c.path,
+                    t.batch.ledger(t.batch._read()).path)}
+
+    def test_original_required_rechecked_after_preflight_before_raw_or_checked_write(self):
+        for checked in (False, True):
+            with self.subTest(checked=checked):
+                t, e, r, p = self.fixture(); original = t.batch._child_contract; saved = {}
+                def race(*args, **kwargs):
+                    original(*args, **kwargs)
+                    if not saved:
+                        self.downgrade(e); saved.update(self.evidence(t, e))
+                with patch.object(t.batch, '_child_contract', side_effect=race):
+                    with self.assertRaisesRegex(ValueError, 'batch_child_contract_mismatch'):
+                        t.batch.complete(unit_id='a', receipt=r, **({'result_report': p} if checked else {}))
+                self.assertEqual(saved, self.evidence(t, e))
+                self.assertEqual(len(e.c._read()['receipts']), 0)
+                self.assertEqual(e.c._read()['stages'][0]['native'], r['native'])
+                self.assertGreater(t.batch.next()['request_occupied_count'], 0)
+
+    def test_direct_low_level_checked_and_replay_cannot_skip_original_contract(self):
+        for route in ('complete', '_complete', 'complete_report'):
+            for replay in (False, True):
+                with self.subTest(route=route, replay=replay):
+                    t, e, r, p = self.fixture()
+                    if replay: e.c.complete_report(r, result_report=p)
+                    self.downgrade(e); before = self.evidence(t, e)
+                    with self.assertRaisesRegex(ValueError, 'batch_child_contract_mismatch'):
+                        if route == 'complete_report': e.c.complete_report(r, result_report=p)
+                        else: getattr(e.c, route)(r)
+                    self.assertEqual(before, self.evidence(t, e))
+                    self.assertEqual(len(e.c._read()['receipts']), int(replay))
+
+    def test_valid_checked_save_holds_all_locks_and_replay_is_exact(self):
+        from lifecycle_io import locked
+        t, e, r, p = self.fixture(); original = dp.UnitController._save; calls = []
+        def save(c, state):
+            for path in (t.batch.path, e.path, c.path):
+                with self.assertRaisesRegex(ValueError, 'lifecycle_already_running'):
+                    with locked(path.with_suffix('.lock'), t.project): pass
+            calls.append(state['receipts'][r['id']])
+            original(c, state)
+        with patch.object(dp.UnitController, '_save', save):
+            self.assertEqual(t.batch.complete(unit_id='a', receipt=r, result_report=p)['role'], 'reviewer')
+        self.assertEqual(calls, [r]); before = self.evidence(t, e)
+        self.assertEqual(e.c.complete_report(r, result_report=p)['role'], 'reviewer')
+        self.assertEqual(before, self.evidence(t, e))
+        self.assertEqual(e.c.next()['checked_results'][0]['status'], 'checked')
+
+    def test_direct_local_manifest_copy_cannot_hide_saved_requirement(self):
+        t, e, r, p = self.fixture()
+        self.downgrade(e)
+        e.c.manifest = copy.deepcopy(e.c.manifest)
+        e.c.manifest['selection'].pop('result_requirement')
+        before = self.evidence(t, e)
+        with self.assertRaisesRegex(ValueError, 'result_batch_completion_selection_conflict'):
+            e.c._complete(r)
+        self.assertEqual(before, self.evidence(t, e))
+
+    def test_required_cli_separate_equals_and_prefix_argument_errors_are_private(self):
+        t = ParallelTests(); t.setUp(); self.addCleanup(t.doCleanups)
+        base = [sys.executable, str(dw.ROOT / 'scripts/development_parallel.py'), 'propose',
+                '--project', str(t.project), '--request-id', 'request-example', '--coordinator', 'coordinator-example',
+                '--coordinator-actor', 'example/coordinator', '--state', str(t.batch.path)]
+        for flags in (['--result-requirement', 'required'], ['--result-requirement=required'],
+                      ['--result=required'], ['--res', 'required'], ['--r=required']):
+            with self.subTest(flags=flags):
+                result = subprocess.run(base + flags + ['--private-secret-marker=/private/synthetic-secret'],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(json.loads(result.stderr), {'error': 'development_invalid_arguments'})
+                self.assertEqual(result.stdout, '')
+                self.assertNotIn('secret', result.stderr); self.assertFalse(t.batch.path.exists())
+        legacy = subprocess.run(base + ['--private-secret-marker'], capture_output=True, text=True, timeout=10)
+        self.assertEqual(legacy.returncode, 2)
+        self.assertIn('unrecognized arguments: --private-secret-marker', legacy.stderr)
+
+
+
 if __name__ == '__main__': unittest.main()

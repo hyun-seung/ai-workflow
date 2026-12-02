@@ -63,3 +63,6 @@
 새 복합 개발의 프론트/백엔드/혼합 역할과 조건부 시안·사람 선택·화면 검토는 [명시 역할 계획](runtime/development-workflow.md#명시-역할-계획-선택적-v3)을 Entry에 전달해 고정한다. 기존 v2 이력은 이동하지 않는다. 실제 별도 실행·같은 AI의 관점·승인된 시안 재사용을 구별하며, 화면 검토와 독립 기능 검토를 각각 보고한다. 직접 처리 지시는 우선하고 필수 검토와의 충돌을 숨기지 않는다.
 
 새 기술 구조·권한·데이터·외부 계약·복구 변경의 명시 opt-in은 [기술 설계 계약](runtime/development-workflow.md#명시-기술-설계-계약-v1)을 따른다. 현재 AI가 근거·risk triggers·사용자 선택·검증 준비를 기록하며 required에서는 실제 별도 설계 작성/독립 검토 뒤 구현을 예약한다. UI 시안과 최종 기능 검토는 별개이며 생략한 기존 경로를 설계 검토 완료로 표현하지 않는다.
+
+
+새 eligible 일반 developer/reviewer 및 unplanned Batch 요청에는 현재 AI가 admission 전에 `result_requirement="required"`를 선택·고정하고 역할에 typed result report 제출 책임을 전달한다. 지원하지 않는 조합은 알리고 unchecked fallback으로 바꾸지 않는다. 직접/작은 요청과 과거 omitted 요청은 유지하며 앱 자동 가로채기가 아니다. 상세 API는 runtime/development-workflow.md를 따른다.
