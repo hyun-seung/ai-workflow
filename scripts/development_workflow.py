@@ -345,9 +345,12 @@ class LegacyController:
             from dispatch_guard import Ledger
             ledger = Ledger(intent['guard_directory'], self.project, self.binding['coordinator'])
             with ledger.lock():
-                operations = ledger.read()['operations']
+                data = ledger.read()
+                operations = data['operations']
                 if intent['guard_operation_id'] in operations:
                     raise ValueError('preexisting_operation_cannot_be_retroactively_reserved')
+                if hasattr(self, '_reserve_guard'):
+                    self._reserve_guard(s, stage, intent, data)
                 if stage['role'] == 'reviewer' and snapshot(self.project, s['files']) != stage['snapshot']:
                     raise ValueError('code_changed_before_review')
                 from development_profiles import reserve as reserve_profile
@@ -537,9 +540,10 @@ class LegacyController:
 
 from development_plan import PlanMixin
 from development_profiles import ProfileMixin
+from development_review import ReviewMixin
 
 
-class Controller(ProfileMixin, PlanMixin, LegacyController):
+class Controller(ReviewMixin, ProfileMixin, PlanMixin, LegacyController):
     def correct_evidence(self, **kwargs):
         from development_evidence_correction import correct
         return correct(self, **kwargs)
@@ -580,7 +584,12 @@ def actor_from_coordinator(coordinator):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            if message == '--capture-manifest requires complete':
+                self.exit(2, message + '\n')  # Historical static, non-private diagnostic.
+            self.exit(2, '{"error":"development_invalid_arguments"}\n')
+    parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument('command', choices=['entry', 'report', 'decision', 'begin', 'next', 'reserve', 'attach', 'complete', 'cancel', 'select_design', 'correct_evidence', 'record_profile'])
     parser.add_argument('--project', required=True)
     parser.add_argument('--request-id')
@@ -612,8 +621,11 @@ def main(argv=None):
                 output = getattr(controller, args.command)(**payload)
         print(json.dumps(output, ensure_ascii=False))
         return 0
-    except (ValueError, OSError, TypeError, KeyError) as exc:
-        print(json.dumps({'error': str(exc)}))
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+        code = str(exc)
+        if not isinstance(exc, ValueError) or not re.fullmatch('[a-z][a-z0-9_]{0,127}', code):
+            code = 'development_invalid_or_unavailable_input'
+        print(json.dumps({'error': code}))
         return 2
 
 

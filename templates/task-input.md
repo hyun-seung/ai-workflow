@@ -25,6 +25,11 @@ UI 명시 계획에는 [plan v3 엄격 UI 계약](../runtime/development-workflo
 
 ## 선택
 
+- proportional_scope: <다음 새 작업의 direct small change / targeted independent review / verification-only continuation / complex development. 줄 수 대신 의미·위험·영향받는 UI/데이터/권한 계약과 선택 이유. 현재 동결 gate는 유지>
+- first_pass: <첫 전달에서 사용할 수 있는 최소 흐름, 정상/빈 값/오류·재시도 중 관련 상태, AC별 확인과 남는 제한. 기존 담당자가 준비하며 별도 준비 역할은 기본 아님>
+- fixture_readiness: <브라우저 전 실제 DTO/응답 schema 검증, 결정적인 fixture·fault injection 명령/기대 상태·정리 방법. 제품 결함/증거 누락/도구 실패 구분. 고정 입력이 준비된 범위만 무관한 구현과 겹침>
+- verification_continuation: <구현 변경 없이 검증만 재개할 때 [v1 계약](../runtime/development-workflow.md#검증-전용-continuation-v1)의 원본 Controller/Entry 절대 경로와 정확한 SHA256, 원래 request·AC·파일·snapshot·작성자·남은 guard 예산. 지원 밖 형식은 명시 중단; dummy 구현/새 request 예산 금지>
+- scheduling_reason: <기존 delegation 항목에 실제 선행 산출물·파일 소유·배타 자원·ready 집합을 연결. 이전 fixed1/역할 관례를 복사하지 않음. 순차가 불가피한 구체적 이유, 현재 ordinary plan 순차·Batch read/read 배타 한계. 안정된 API 계약의 분리 구현은 지원되는 Batch만 사용; 최종 검토는 완성된 동일 snapshot>
 - parent_task_id: <상위 작업 ID>
 - task_type: <development / research / design-review / writing 등>
 - depends_on: <선행 작업 ID, 필요한 결과·계약과 인계 가능 상태>

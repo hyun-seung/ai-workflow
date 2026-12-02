@@ -4,6 +4,8 @@
 
 ## 입력과 책임
 
+- 반복 개선을 명시적으로 평가할 때만 [로컬 경험 평가·불변 기록](../runtime/workflow-experience.md)을 선택한다. 기존 결과·비교 근거를 재사용하고 실패·무효·미확인을 보존한다. 선언 효과·근거 완전성·후보 자격을 구분하며 자동 회수·채택·추가 실행을 허용하지 않는다. 작은 일상 작업에는 요구하지 않는다.
+
 - 선택적 [dispatch brief](../runtime/work-brief.md#선택적-dispatch-brief-v1)는 기존 guard의 신규 local/current Codex start에만 적용한다. 필요한 core/역할/스킬을 정확히 선택하고 실제 읽은 refresh 관측만 ack한다. 명시 usage identity와 private JSON hash/pointer를 고정하며, 부모의 선언을 worker의 읽기·완료 증거로 쓰지 않는다. 예약 후 변경/실패는 기존 custody·Stop/종료 확인 절차로 처리하고 native 제출을 반복하지 않는다.
 
 - [사용자 제어 계약](../runtime/request-routing.md)에 따라 직접 처리·역할/설정 고정·위임 금지와 선택의 적용 범위를 먼저 존중한다. 조율자라는 이유로 별도 위임을 자동 허용하지 않는다. 선택이 이미 명확하면 같은 내용을 다시 묻지 않는다.
@@ -19,6 +21,10 @@
 
 ## 작업 크기에 맞는 조율
 
+- 다음 새 작업에는 [비례 처리](../runtime/work-brief.md#다음-작업의-비례-처리)를 선택한다. 직접 작은 수정 → 필요한 독립 범위 검토 → 변경 없는 구현의 검증 전용 continuation → 복합 개발 중 의미·위험에 맞는 경로를 고른다. 제품 결함, 증거 누락, 도구 실패를 구분하고 누락된 검증만 재개할 수 있는지 확인한다. 고정된 strict gate나 현재 요청을 소급 축소하지 않는다.
+- 첫 전달은 사용 가능한 최소 흐름, AC별 근거, 실제 fixture/DTO 검사와 오류 주입 재현법까지 포함한다. 비싼 브라우저 검토 전에 정상·빈 값·권한 거절·실패/재시도의 관련 입력을 준비한다. 별도 준비 에이전트를 의무로 추가하지 않고 기존 담당자가 작성·검증한다.
+- [병렬 정책](../runtime/parallelism.md)에 따라 작업 단위·실제 선행 산출물·파일 소유자·배타 자원·compatible ready 집합과 현재 허용 용량을 먼저 확인한다. 이전 작업의 fixed1이나 역할 순서만으로 의존성을 복사하지 않는다. 안정된 API 계약 뒤 분리된 backend/frontend, 안정된 입력의 fixture/검토 준비는 무관한 구현과 겹칠 수 있다. 최종 독립 판정은 완성된 변경 없는 snapshot에 묶는다. 순차가 필요하면 실제 충돌·미완성 입력·권한/도구 제한 중 구체적인 이유 하나를 남긴다.
+- 현재 ordinary plan 내부 단계는 순차이며 같은 plan의 visual/functional reviewer 동시 실행은 지원하지 않는다. Batch는 지원되는 분리 단위에만 사용하고 read/read도 배타 경로로 처리하는 보수적 현재 한계를 밝힌다. 이를 승인 우회나 숨은 launcher로 해결하지 않으며 read-lock 엔진 확장은 별도 후속 작업이다.
 - 새 요청은 예약 전에 원래 AC·변경 경로·영향받는 검사 범위를 정하고 현재 동결된 의무는 유지한다. [제한된 준비·검사](../runtime/work-brief.md)의 `python3 -B scripts/work_brief.py inspect <artifact.json> --pointer /checks`, `plan <preparation.json>`, `manifest <preservation.json>`으로 필요한 구조·선언 누락·목록 증가를 확인할 수 있다. 전체 JSON 재독·전체 매트릭스 재검사는 변경 영향이나 새 실패/불확실성이 있을 때 넓힌다. fresh 관찰·과거 근거의 조건부 reuse·unverified를 구분하고, 재사용에는 정확한 참조·snapshot·이유·적용 범위를 남긴다. 선언 검사는 의미상 영향이나 Controller 완료 증명이 아니다.
 - UI 준비에는 기준·데이터 계약과 수정 후 독립적인 전체 정상 화면 재검토를 포함한다. 새 캡처와 유효한 현재 캡처 재열람을 구분하며 strict gate·독립 기능 검토를 유지한다. 실패 증거는 보존하고 변경/실패 관련 검사만 재실행하며 distinct 검사와 상속 근거를 구분한다. 생성 증거 목록 증가 신호는 검토용이고 기존 보존 의무를 자동 삭제·제외하지 않는다. 작성자/실행자/판정자 attribution·개인정보 경계를 유지하며 native usage가 없으면 unavailable, 실제 모델/effort가 없으면 unknown으로 남긴다. 관측 item 수를 model-call 수로 바꾸거나 절감 토큰을 추정하지 않는다.
 - 동시 상한은 독립 작업·선행 조건·read/write·공유 자원·확인된 native 용량을 파악한 뒤 정한다. `delegation_decision_maker`와 실제 승인 범위·사용자의 더 좁은 제한을 우선하며 이미 맡긴 숫자 선택을 반복 질문하지 않는다. 새 다중 개발은 [batch v1](../runtime/development-workflow.md#의존성에-따른-선택적-batch-v1)로 같은 request/ledger의 수용 한도·ready 집합·누적 검토 예산을 연결할 수 있다. 결과 의존 검토는 순차이고 단위 완료와 전체 완료는 다르다. 지침·프로그램 검사·실제 병렬 실행 증거를 구별한다.

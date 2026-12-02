@@ -1,5 +1,35 @@
 # 제한된 작업 준비와 JSON 검사
 
+## 다음 작업의 비례 처리
+
+현재 AI가 원래 AC·변경 의미·위험·영향받는 UI/데이터/권한 계약으로 범위를 고른다. 줄 수만으로
+작다고 판정하지 않는다. 작은 저위험 문구·단일 handler 수정은 직접 수정과 관련 자체 검사로 시작하며,
+필요한 독립 판단만 별도 검토한다. 변경 없는 구현의 검증 누락은 [검증 전용 continuation](development-workflow.md#검증-전용-continuation-v1)을
+지원 범위에서 사용한다. 여러 계약·흐름에 영향을 주는 복합 개발은 기존 Entry/역할 계획을 유지한다.
+현재 동결 요청·한도·엄격 UI/독립 검토 의무에는 소급 적용하지 않는다.
+
+첫 전달은 사용 가능한 최소 흐름과 관련 정상·빈 값·실패/재시도 상태, AC 근거, 남는 제한을 포함한다.
+비싼 브라우저 검토 전에 실제 DTO/응답 schema와 fixture를 검사하고 필요한 fault injection 명령·예상
+상태·정리 방법을 준비한다. 예를 들어 권한 거절, 빈 응답, timeout/재시도 입력을 결정적으로 만들 수
+있어야 한다. 별도 준비 에이전트를 기본으로 추가하지 않으며 기존 구현 담당자가 이 계약을 충족한다.
+
+검사마다 실행 owner 하나를 정한다. 원래 테스트·이미지는 exact ref/hash·snapshot·조건·적용 범위가
+유효하면 재사용하고 새 변경·실패·불확실성이 생긴 부분만 다시 실행한다. 작은 문구 수정마다 새
+디자이너·전체 재캡처·전체 suite를 요구하지 않지만, 영향받는 상호작용·접근성·시각 판단과 원래
+strict gate는 유지한다. 기존 현재 캡처를 새 독립 검토자가 판단하는 것과 과거 판정을 그대로 복사하는
+것은 다르다. 제품 결함이면 수정, 증거 누락이면 해당 검증, 도구 실패이면 해당 도구 단계 복구로 연결한다.
+
+[병렬 정책](parallelism.md)의 작업 단위·실제 선행 산출물·파일 소유권·배타 자원·compatible ready 집합과
+현재 승인 용량으로 동시성을 정한다. 과거 fixed1이나 역할 관례만으로 edge를 만들지 않는다. 안정된 API
+계약의 분리된 backend/frontend와 준비된 fixture/검토 준비는 지원되는 Batch 범위에서 무관한 구현과
+겹칠 수 있다. 최종 독립 판정은 완성된 변경 없는 snapshot을 사용한다. ordinary plan 내부는 현재 순차이고
+동일 plan의 visual/functional 동시 검토는 미지원이다. Batch는 read/read도 배타 경로로 잡는다. 이 프로그램
+한계와 계획 누락을 구분하고 불가피한 순차 이유를 짧게 남긴다. 잠금 엔진 확장은 이 지침의 적용이 아니다.
+
+기존 선택적 결과/timing 항목에는 실제 관측한 writing/test/browser/review/coordination/wait의 시작·끝·기간과
+근거만 적고 unknown은 null로 둔다. critical path·overlap·queue/tool/user wait·조율 마감을 구분하고 겹친 기간을
+더하지 않는다. guard 점유는 추론/코딩 시간의 측정이 아니다. 새 필수 보고서·telemetry·토큰 추정·절감 주장은 없다.
+
 ## 선택적 dispatch brief v1
 
 기존 `dispatch_guard.py ... start --spec-file /absolute/task.txt --dispatch-brief /private/brief.json`

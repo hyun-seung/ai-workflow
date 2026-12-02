@@ -84,6 +84,68 @@ version은 정수 1, enabled는 boolean, max_dispatches는 정수 2..14, max_fix
 
 ## Python API와 CLI
 
+### 검증 전용 continuation v1
+
+이미 구현된 **같은 요청의 변경 없는 대상**에 독립 기능 검토만 추가할 때 선택한다. 새 구현·frontend·
+pre_design 실행을 꾸미거나 과거 receipt를 새 실행으로 복사하지 않는다. 현재 AI가 원래 AC/파일·위험을
+판단하고 다음 새 작업에서 명시 호출한다. 기존 frozen 요청·일반 v2/v3·direct 경로를 자동 전환하지 않는다.
+
+`Entry.enter(..., verification_only=link)` 및 기존 CLI `entry --input <args.json>`에 선택 필드를 추가했다.
+link의 정확한 스키마는 `{version:1,controller,controller_sha256,entry,entry_sha256}`다. controller/entry는
+원본의 canonical 절대 경로, hash는 파일 **원문 bytes**의 SHA256이다. 원본 Controller와 원본 Entry 모두
+필수다. 예를 들어 원본 `/private/request/workflow.json`이면 새 `--state`는 같은 디렉터리의
+`workflow.review.json`, `--entry-state`는 `workflow.review-entry.json`으로 고정한다. 이 단일 목적지는
+재시작·다른 목적지의 중복 admission을 막으며 원본은 수정하지 않는다. 기존 API의 나머지 인자
+`kind=development,choice.mode=workflow,native,acceptance,files,review_required=true,policy_acceptance`를
+전달한다. native 관측과 policy_acceptance는 정확한 원본 값을 유지하며 policy_acceptance 생략 시 원본을
+재사용한다. native unknown/unavailable은 각각 확인 대기/사용 불가로 반환하며 새 상태를 만들지 않는다.
+
+저수준 `Controller.begin(..., verification_only=link,review_entry=<새 Entry 경로>,expected_policy=...)`도
+지원하지만 **먼저 생성된 같은 Entry**가 있어야 한다. source 없는/late/direct Entry는 사후 수용하지 않는다.
+저장은 Controller v4(한 reviewer stage와 `review` binding), Entry journal v1의 선택 request 필드이며 기존
+v2/v3를 migration하지 않는다. `review`에는 원본 link, 새 Entry 경로, current snapshot, 재사용 구현 stage ID,
+모든 원본 구현/시안 작성자의 canonical provider/session, 원래 guard 경로와 소비 operation digest를 고정한다.
+입력 경로 두 개를 재귀 탐색하지 않고 명시 파일만 읽는다. 원본/새 v4 JSON은 파일당 1 MiB,
+owner0600·정규 파일·단일 hardlink·symlink 없는 경로가 필요하다. 기존 AC 64개·파일 32개/전체 2 MiB 한도를 유지한다.
+
+지원 원본은 standalone native-default Controller v2 또는 v3(plan v1/v2/v3)다. 같은 project/request/coordinator/
+coordinator provider-session, 원래 AC/파일/정책, 사전 Entry 수용과 실제 성공 구현·자체 검사가 있어야 한다.
+최신 경계는 아직 예약하지 않은 reviewer 또는 종료된 reviewer의 completed/failed/exhausted이며, 모든 원본
+native operation은 기존 guard의 exact exit evidence와 released 상태여야 한다. 각 구현 역할의 최신 성공 결과,
+현재 최종 snapshot과 원래 필수 design/human/frontend/visual gate를 재검사한다. 미완성 구현·대기/실패 시각
+gate는 functional reviewer로 대체하지 않는다. source profiles, Batch unit(예약 파일명 `unit-<24hex>.json`),
+evidence-correction journal, continuation의 continuation, 새 plan/profiles/direct 조합은 명시 거부한다.
+source identity/hash는 조율자의 관측·무결성 연결이며 작성자 주장에 인증 권한을 부여하지 않는다.
+
+새 검토도 **기존 `reserve → dispatch_guard start → attach → exact exit/guard refresh → complete → report`**를
+사용한다. 별도 launcher나 native 호출은 없다. reserve가 내구 저장한 `submit_once`일 때만 동일 request·원래
+공유 ledger·기존 누적/동시 한도(standalone 1)로 verifier를 시작한다. 과거 operation을 새 예약으로 사용하거나
+새 request로 예산을 초기화할 수 없다. 원래 소비 operation의 삭제/변경·추가 소비·한도 변경·예산 소진은
+새 permission 전에 거부한다. 재시작/replay는 `none`이며 같은 native operation만 reconcile한다. 완료는 exact
+release까지 필요하고, 실패해도 수정 developer를 자동 생성하지 않는다. Stop/불확실한 custody 복구는 기존
+guard 절차를 따른다. source drift 뒤에도 공식 guard의 정확한 stop/release는 별도로 가능하다.
+
+원본 Controller/Entry·현재 snapshot과 필수 gates는 admission/reserve/attach/complete/report에서 재검사한다.
+원본·새 상태·guard를 하나의 파일시스템 트랜잭션으로 잠그는 보안 경계는 아니며 예약 후 외부 파일 변경을
+자동 방지하지 않는다. 원본을 동결하고 새 작업의 수정은 이 경로 밖에서 명시 재계획한다. report 시 drift/누락은
+오류이며 이전 저장 report를 현재 통과로 사용하지 않는다. CLI는 잘못된 인자/비공개 입력의 원문·경로·traceback을
+노출하지 않는 고정 오류 코드와 exit 2를 반환한다. 대표 코드는 `review_source_hash_mismatch`,
+`review_source_snapshot_changed`, `review_required_prior_gates_not_passed`, `review_original_budget_exhausted`,
+`review_original_allocations_changed`, `review_unsupported_source_form`, `review_exact_release_required`다.
+
+새 receipt result는 `{outcome,self_test,snapshot,acceptance,findings}`다. outcome은 pass/changes_requested/fail/
+unverified, self_test는 pass/fail/not_applicable/unverified, acceptance는 **모든 원래 AC**의 pass/fail/unverified다.
+findings는 기존 `{ac_id,required,resolved,detail}`이며 원본 reviewer의 미해결 필수 지적을 재확인했다면 같은
+ac_id/detail/required에 `resolved=true`로 명시한다. 빠지면 새 scope도 통과하지 않는다. 작성자/조율자와 같은
+physical provider/session은 앱 handle을 바꿔도 거부한다. 원본 작성자 전체와 비교한다.
+
+보고 v3의 `scope=verification_only`, `verification_scope_complete`는 **이번 새 검토만** 뜻한다.
+`workflow_complete=false`, `historical_workflow_complete=false`, `historical_phase`로 과거 전체 완료를 새로
+인증하지 않음을 명시한다. executions에는 실제 새 reviewer만 넣고 원본은 `prior_evidence`, 자체 검사는
+`reused_implementation.self_tests`/`attribution=reused`로 연결한다. 새 `self_tests=not_performed`는 재실행을
+꾸미지 않는다는 뜻이다. 원래/새 미해결 지적, AC 판정, strict coverage와 실기기 미검증을 따로 보존한다.
+합성·CLI 검사는 실제 live continuation, 다른 제품의 수용, 자동 적용이나 시간/토큰 절감을 입증하지 않는다.
+
 ### 의존성에 따른 선택적 batch v1
 
 `scripts/development_parallel.py`의 `Batch`는 명시적으로 선택한 1–4개 작업 단위를 기존 Entry/Controller에 연결한다. 새 launcher·daemon·모델 호출이 없으며 자동 입력 분류도 하지 않는다. 한 프로젝트·기존 작업 폴더·하나의 논리 request ID·같은 조율자의 공유 guard directory를 사용한다. 기존 v2/v3 controller, plan v1/v2/v3, 정책 v1, Entry journal v1과 영수증을 변경·이동하지 않는다. 이미 실행 중이거나 ledger에 등록된 요청을 batch로 사후 편입하지 않는다. 기존 단일 Entry의 `active_concurrency=1`은 그 경로의 순차 계약이며 새 batch의 공통 기본값이 아니다.

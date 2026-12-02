@@ -64,7 +64,8 @@ class Entry:
         finally:
             os.close(directory)
 
-    def _request(self, kind, acceptance, files, review_required, plan=None, execution_profiles=None):
+    def _request(self, kind, acceptance, files, review_required, plan=None, execution_profiles=None,
+                 verification_only=None):
         dw.direct_request(kind, False, None)
         if type(review_required) is not bool:
             raise ValueError('boolean_required')
@@ -74,6 +75,11 @@ class Entry:
             dw.text(k); dw.text(v)
         request = dict(kind=kind, acceptance=acceptance, files=dw.paths(self.c.project, files),
                        review_required=review_required)
+        if verification_only is not None:
+            from development_review import validate_link
+            if kind != 'development' or not review_required or plan is not None or execution_profiles is not None:
+                raise ValueError('review_unsupported_combination')
+            request['verification_only'] = validate_link(verification_only)
         if plan is not None:
             from development_plan import validate_plan
             request['plan'] = copy.deepcopy(validate_plan(plan))
@@ -99,9 +105,13 @@ class Entry:
         return candidate['value']['enabled']
 
     def enter(self, *, kind, choice, native, acceptance, files, review_required=True,
-              policy_acceptance=None, plan=None, execution_profiles=None):
+              policy_acceptance=None, plan=None, execution_profiles=None, verification_only=None):
         self._choice(choice)
         available = native_check(native, self.c.binding['coordinator'])
+        if verification_only is not None:
+            return self._enter_review(kind=kind, choice=choice, native=native, acceptance=acceptance,
+                files=files, review_required=review_required, policy_acceptance=policy_acceptance,
+                plan=plan, execution_profiles=execution_profiles, verification_only=verification_only)
         # Small/conversation requests can stay stateless and avoid policy/role reads.
         if kind in ('conversation', 'small_change') and not self.path.exists():
             return dw.decision(self.c.project, kind, direct=choice['mode'] == 'direct', native_available=available)
@@ -169,6 +179,41 @@ class Entry:
                                 profile_entry=str(self.path.absolute()) if execution_profiles is not None else None,
                                 **({'plan': plan} if plan is not None else {}))
 
+    def _enter_review(self, *, kind, choice, native, acceptance, files, review_required,
+                      policy_acceptance, plan, execution_profiles, verification_only):
+        from development_review import preflight, source, locations
+        request = self._request(kind, acceptance, files, review_required, plan, execution_profiles, verification_only)
+        if choice['mode'] != 'workflow': raise ValueError('review_unsupported_combination')
+        available = native_check(native, self.c.binding['coordinator'])
+        if available is not True:
+            return dict(decision='native_check_required' if available is None else 'unavailable')
+        if (self.c.path.absolute(), self.path.absolute()) != locations(verification_only):
+            raise ValueError('review_fixed_continuation_paths_required')
+        # All unsupported source/profile/Batch forms fail before admission writes.
+        _, prior, original, _ = source(self.c, verification_only, acceptance, request['files'])
+        if native != original['native'] or (policy_acceptance is not None and policy_acceptance != original['policy_acceptance']):
+            raise ValueError('review_original_admission_required')
+        policy_acceptance = copy.deepcopy(original['policy_acceptance'])
+        candidate = dw.policy_snapshot(self.c.project)
+        self._accepted(policy_acceptance, candidate)
+        if not self.c.path.exists():
+            preflight(self.c, verification_only, acceptance, request['files'], self.path)
+        with locked(self.path.with_suffix('.lock'), self.c.project):
+            if self.path.exists():
+                j = self._read()
+                if j['request'] != request or j['choice'] != choice or j['native'] != native or j['policy_acceptance'] != policy_acceptance:
+                    raise ValueError('review_frozen_entry_conflict')
+            else:
+                if self.c.path.exists(): raise ValueError('review_entry_must_precede_controller')
+                j = dict(version=1, binding=self.c.binding, controller=str(self.c.path.absolute()),
+                         request=request, choice=copy.deepcopy(choice), policy_acceptance=policy_acceptance,
+                         native=copy.deepcopy(native), policy_observation=copy.deepcopy(original['policy_observation']),
+                         observation='before_controller', created=now(), updated=None, integrity=None)
+                self._save(j)
+            return self.c.begin(kind=kind, direct=False, native_available=True, acceptance=acceptance,
+                files=request['files'], expected_policy=dict(sha256=prior['policy_source']['sha256'], limits=prior['policy']),
+                verification_only=verification_only, review_entry=str(self.path.absolute()))
+
     def _report_save(self, output):
         destination = self.path.with_suffix('.report.json')
         if destination.absolute() in (self.path.absolute(), self.c.path.absolute()):
@@ -223,6 +268,10 @@ class Entry:
                     raise ValueError('entry_controller_plan_mismatch')
                 if j and s.get('execution_profiles', {}).get('selection') != j['request'].get('execution_profiles'):
                     raise ValueError('entry_controller_profile_mismatch')
+                if s['version'] == 4:
+                    if j is None or str(self.path.absolute()) != s['review']['entry']:
+                        raise ValueError('review_owning_entry_required')
+                    return self._report_save(self.c.review_report(output, s))
                 if s['version'] == 3:
                     return self._report_plan(output, s, j)
                 stages = s['stages']

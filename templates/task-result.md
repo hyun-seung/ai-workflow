@@ -37,6 +37,13 @@ PNG 캡처 근거는 완료 보고 전 호출자가 [명시적 사전 검사](..
 
 ## 상황에 따라 작성
 
+### proportional_delivery
+
+- <선택한 처리 범위와 실제 사용 가능한 첫 전달, 제품 결함/증거 누락/도구 실패의 구분. 새 검사와 정확한 ref·snapshot·조건에 묶인 재사용 검사를 구분하고 검사당 실행 owner를 한 명으로 명시>
+- <검증 전용이면 새 reviewer 실행/AC 판정과 재사용 작성자 자체 검사를 분리. verification_scope_complete는 새 검토 범위이며 과거 failed/exhausted/partial Controller의 완료로 해석하지 않음>
+- <필요할 때만 관측한 writing/test/browser/review/coordination/wait의 start/end/duration과 근거. 모르면 null, 겹친 시간은 합산하지 않음. critical path·실제 overlap·queue/tool/user wait·조율 마감을 구분. guard 점유 시간은 추론/코딩 시간이 아니며 토큰·절감률 추정 없음. 별도 보고서/수집기는 필수 아님>
+- <계획상 ready 병렬 후보와 실제 실행·지원 범위를 구분. 순차 이유와 ordinary plan 내부 동시 검토 미지원·Batch read/read 배타 제한 중 해당 항목만 보고>
+
 ### skills
 
 - <실제 사용한 ID·버전·skill/reference-only, 확인한 규칙·실행·발견/수정·재검증과 미확인. [짧은 기록 양식](role-skill-review.md)을 통합할 수 있다. 설치만으로 사용했다고 적지 않음>
@@ -64,6 +71,8 @@ PNG 캡처 근거는 완료 보고 전 호출자가 [명시적 사전 검사](..
 후속 담당자가 있을 때만 [다섯 항목](README.md#다음-담당자에게-먼저-전달할-내용)으로 목표·결정·현재 상태·검증·다음 행동을 먼저 전달한다. 위 artifacts/checks/remaining/decisions의 정확한 항목을 참조해 중복 본문을 줄인다. 활성 실행·승인 한도·실패·미확인과 재개 조건은 생략하지 않는다. 다음 담당자가 없으면 이 절을 생략한다.
 
 ### improvement
+
+- 선택적 [경험 평가·기록](../runtime/workflow-experience.md): <명시 평가할 때만 기존 근거·선언 효과·근거 완전성·후보 자격·한계·비공개 불변 기록 참조. 작은 작업은 생략하며 기본 재수집·자동 채택 없음>
 
 - 관찰한 반복 문제·근거: <실패·재작업·측정된 비용 등>
 - 개선 가설·비교 방법: <작은 변경과 동일한 품질 기준>
