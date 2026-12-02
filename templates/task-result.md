@@ -80,3 +80,12 @@ PNG 캡처 근거는 완료 보고 전 호출자가 [명시적 사전 검사](..
 개선 제안은 별도 작업의 후보이며, 현재 업무를 벗어난 수정이나 추가 모델 호출을 자동으로 승인하지 않는다.
 
 선택적 technical_design 결과: <정확한 reviewed version/artifact/source/requirements/readiness digest와 author/reviewer execution refs, AC별 pass/fail/unverified, blocking/advisory 및 질문 owner/해결 상태. 이전 blocking 지적 재확인, 자체 tests·독립 기능 검토·UI/device·lifecycle/usage와 각각 구분. stale/누락과 미검증을 완료로 쓰지 않는다.>
+
+
+선택적 [엄격 결과 연결](../runtime/development-workflow.md#선택적-엄격-결과-연결-v1)은
+기계 verdict를 정확한 `pass|fail|unverified`로, 설명을 별도 basis로 작성한다.
+developer 자체 검사 pass 뒤 미래 독립 검토 AC의 unverified는 보존해 reviewer로 넘긴다.
+최종 reviewer는 모든 원래 AC pass가 필요하다. 자체 검사 fail/unverified·fail AC·필수 미해결 finding은 통과로 쓰지 않는다.
+원래 AC·role/stage/snapshot·native/source 및 receipt 일치를 상태 변경 전에 검사하고,
+문장형 판정이나 충돌은 오류로 돌려 현재 custody를 유지한다. unchecked fallback과 과거 기록 정정은 하지 않는다.
+내용 검토·Controller 완료·부모 종료/Stop/사용량 마감을 구분하며 지원 범위 밖 조합은 명시 거부한다.

@@ -441,6 +441,9 @@ class LegacyController:
             return self._view(s)
 
     def complete(self, receipt):
+        return self._complete(receipt)
+
+    def _complete(self, receipt, report=None):
         receipt = copy.deepcopy(receipt)
         exact(receipt, 'id binding stage_id native observer source_tool terminal result')
         text(receipt['id']); text(receipt['source_tool']); native(receipt['native'])
@@ -450,6 +453,9 @@ class LegacyController:
             raise ValueError('coordinator_observed_terminal_required')
         with locked(self.path.with_suffix('.lock'), self.project):
             s = self._read()
+            if report is not None:
+                from development_result import validate_submission
+                validate_submission(self, s, receipt, report)
             old = s['receipts'].get(receipt['id'])
             if old is not None:
                 if old != receipt:
@@ -564,6 +570,12 @@ from development_design import DesignMixin
 
 
 class Controller(DesignMixin, ReviewMixin, ProfileMixin, PlanMixin, LegacyController):
+    def complete_report(self, receipt, *, result_report):
+        """Read once, then admit inside the existing ordinary completion lock."""
+        from development_result import read_report
+        report = read_report(result_report)
+        return self._complete(receipt, report=report)
+
     def correct_evidence(self, **kwargs):
         if 'technical_design' in self._read():
             raise ValueError('technical_design_unsupported_combination')
@@ -621,11 +633,18 @@ def main(argv=None):
     parser.add_argument('--entry-state', help='private development entry journal')
     parser.add_argument('--input', help='JSON object with API keyword arguments (receipt itself for complete)')
     parser.add_argument('--capture-manifest', help='complete only: opt-in current PNG capture preflight')
+    parser.add_argument('--result-report', help='complete only: strict ordinary result report JSON')
     args = parser.parse_args(argv)
+    if args.result_report is not None and (args.command != 'complete' or args.capture_manifest is not None):
+        parser.error('unsupported_result_report_combination')
     if args.capture_manifest is not None and args.command != 'complete':
         parser.error('--capture-manifest requires complete')
     try:
-        payload = read_json(args.input) if args.input else {}
+        if args.result_report is not None:
+            from development_result import read_report
+            payload = read_report(args.input) if args.input else {}
+        else:
+            payload = read_json(args.input) if args.input else {}
         if args.command == 'decision':
             exact(payload, 'kind direct native_available')
             output = decision(args.project, **payload)
@@ -637,7 +656,10 @@ def main(argv=None):
                 entry = Entry(controller, args.entry_state)
                 output = entry.enter(**payload) if args.command == 'entry' else entry.report(**payload)
             elif args.command == 'complete':
-                output = (controller.complete(payload) if args.capture_manifest is None else
+                if args.result_report is not None:
+                    output = controller.complete_report(payload, result_report=args.result_report)
+                else:
+                    output = (controller.complete(payload) if args.capture_manifest is None else
                           controller.checked_complete(payload, capture_manifest=args.capture_manifest))
             else:
                 output = getattr(controller, args.command)(**payload)

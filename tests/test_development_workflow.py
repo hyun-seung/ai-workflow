@@ -85,6 +85,20 @@ class DevelopmentWorkflowTests(unittest.TestCase):
             operation()
         self.assertEqual(before, self.state.read_bytes())
 
+    def test_checked_final_receipt_matches_legacy_bytes(self):
+        from test_development_result import report_for
+        v = self.run_stage(self.begin(), 'dev')
+        v = self.attach(v, execution('review'))
+        receipt = self.receipt(v)
+        report = self.root / 'checked.json'
+        report.write_text(json.dumps(report_for(receipt, 'reviewer')))
+        before = self.state.read_bytes()
+        self.c.complete(receipt); legacy = self.state.read_bytes()
+        # Restore only this owned synthetic fixture to compare the two paths.
+        self.state.write_bytes(before)
+        self.c.complete_report(receipt, result_report=report)
+        self.assertEqual(legacy, self.state.read_bytes())
+
     def test_unknown_native_is_pending_not_unavailable(self):
         self.assertEqual(dw.decision(self.project, 'development')['decision'], 'native_check_required')
         self.assertEqual(self.c.begin(**dict(self.args, native_available=None))['decision'], 'native_check_required')

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.0.2 — compatible optional result admission; no tagged release
+
+- Added strict machine verdict and separate basis, bound to the original ordinary stage and receipt.
+- Added optional Controller CLI/API and unplanned Batch checked completion; invalid/conflicting reports fail before state mutation.
+- Preserved pending independent-review criteria at developer handoff while retaining all-criteria pass at final review; verified the real final submission rejection, success and replay paths after independent recheck.
+- Preserved no-report behavior and historical 0.0.1 task observations; unsupported extended checked modes reject explicitly.
+- Added finite synthetic API/CLI regressions and documented custody, supported scope and separate parent lifecycle checks.
+
 ## 0.0.1 — initial release label; no tagged release
 
 - One checkout release authority in [VERSION](VERSION), independent of JSON schema and provider versions.

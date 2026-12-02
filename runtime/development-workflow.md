@@ -502,3 +502,39 @@ report는 technical_design, design_executions(정확한 result/version/hash/nati
 artifact/Entry/source drift가 reserve 이후 actual invoke 전에 발견되면 transport는 호출되지 않는다. 이미 launching/unknown/bound가 된 operation은 동일 metadata로 replay만 하고 다시 invoke하지 않는다. 실제 runtime_access_denied로 증명된 not_started만 새 호출 후보이며 그때도 현재 binding을 재검사한다. 검사 실패 시 과거 receipt와 원래 custody를 보존한다. 이 계약은 같은 사용자의 적대적 파일 변경에 대한 인증 경계가 아니다. 기술 binding은 standalone start/current/codex/native-default만 지원하며 profile/brief/shared-read/routing/followup/retry 결합은 거절한다. 기존 비기술 계약의 profile/brief/shared-read 경로는 유지한다. CLI control 선언 오류는 원시 경로/인자를 노출하지 않는 bounded error다.
 
 `self_test=unverified`는 설계 author/reviewer와 최종 기능 검토에서도 미해결이며 pass/단계 진전/보고 pass로 승격하지 않는다. 적용할 구현 자체 테스트가 없는 설계·검토 duty는 명시적 `not_applicable`을 사용할 수 있다. developer는 여전히 `pass`가 필요하다.
+
+
+## 선택적 엄격 결과 연결 v1
+
+`Controller.complete_report(receipt, result_report=absolute_path)`와
+`Batch.complete(unit_id=..., receipt=receipt, result_report=absolute_path)`는 일반 developer/reviewer와
+plan 없는 Batch만 지원한다. CLI는 `python3 scripts/development_workflow.py complete --project /path/to/project
+--request-id example --coordinator coordinator --coordinator-actor provider/session --state /private/state.json
+--input /private/receipt.json --result-report /private/report.json`이다(명령은 한 줄로 실행).
+UI/plan, capture 동시 지정, technical_design, execution_profiles, review continuation은 명시 거부한다.
+옵션 없는 API/CLI·저장 schema·replay는 그대로다. 자동 전역 강제나 과거 verdict 복구 기능이 아니다.
+
+보고서 최상위 키는 정확히 `version verdict basis role receipt_id binding stage_id native source_tool terminal result`다.
+`version`은 정수 `1`, `verdict`는 정확히 `pass|fail|unverified`, `basis`는 별도의 비어 있지 않은 설명이다.
+예: `{"version":1,"verdict":"pass","basis":"Targeted checks passed",...}`에서 나머지 키는 반드시 채운다.
+`receipt_id`는 receipt.id, binding/native/source_tool/terminal/stage_id는 원본 receipt와 정확히 같고,
+role은 원본 stage의 developer 또는 reviewer여야 한다. result는 receipt.result와 완전히 동일한
+`outcome self_test snapshot acceptance findings` 객체다. acceptance는 원래 모든 AC ID를 정확히 포함하며
+값은 `pass|fail|unverified`다. findings는 기존 `ac_id required resolved detail` 목록이다.
+self_test는 `pass|fail|not_applicable`; pass developer에는 pass가 필요하다.
+pass verdict는 outcome=pass, fail은 fail 또는 changes_requested, unverified는 changes_requested로 선언한다.
+이는 명시 계약이며 prose 변환이 아니다. developer의 pass는 자체 검사 pass와 필수 미해결 finding 없음이
+필요하며, 이후 독립 검토할 AC의 unverified는 그대로 보존해 ready/reviewer로 넘긴다. fail AC는 통과하지 않는다.
+reviewer의 pass는 원래 모든 AC pass가 필요하므로 같은 unverified AC가 남으면 완료할 수 없다.
+자체 검사 fail/unverified나 필수 미해결 finding을 미래 검토 AC와 혼동하지 않는다.
+별도 verdict=unverified/outcome=changes_requested는 기존 수정/한도 gate를 따른다.
+
+보고서/checked receipt 입력은 절대 경로의 no-link 일반 파일, 64 KiB 이하 UTF-8 JSON 객체이며
+중복 키·비정상 상수·24단계 초과 중첩을 거부한다. 보고서는 한 descriptor로 한 번 읽어 보존하고,
+기존 완료 잠금 안에서 현재 원본 ID/역할/stage/native/source/snapshot 및 receipt 일치를 검사한다.
+오류는 상태 저장 전에 예외로 끝나며 CLI는 경로·원문·traceback 없는 고정 error 코드 JSON과 exit 2를 낸다.
+문장형 `pass for a/b`는 `result_verdict_enum_required`, receipt 불일치는 `result_receipt_conflict`다.
+오류를 unverified로 바꾸거나 unchecked complete로 재시도하지 않는다. 현재 custody를 유지하고 입력을 정정한다.
+입력 내용 검증은 출처 인증이 아니며 기존 native/독립성/한도 gate를 대신하지 않는다.
+독립 내용 검토, Controller 완료, 부모의 native 종료/Stop/사용량/SQLite/정책 복원은 각각 보고한다.
+새 checker로 실행하기 전의 bootstrap이나 과거 실패를 소급 통과로 쓰지 않는다.

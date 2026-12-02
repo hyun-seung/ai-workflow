@@ -73,3 +73,12 @@ Orca + Codex 완료 알림은 [완료 처리](../runtime/completion.md)에 따�
 새 개발 요청의 [고정 프로필 선택](../runtime/development-workflow.md#고정-실행-프로필-선택-선택적-v1)을 활성화할 때는 현재 AI가 역할·난이도·위험과 짧은 이유를 판단한다. 위임 동의와 모델/effort 선택 권한, 공식 native 지원 관측을 각각 전달하고 구체적인 프로필 수용을 생략하지 않는다. 코드가 검사한 선택과 실제 관측을 구분하며, 중간 교체·숨은 fallback·예산 초기화 없이 같은 선택을 재사용한다. 기능 검토·프로필 검증·사용량 완전성은 각각 보고한다.
 
 명시 [기술 설계 계약](../runtime/development-workflow.md#명시-기술-설계-계약-v1)은 현재 AI가 원래 요구·현재 코드에서 위험과 준비도를 판단해 Entry에 전달한다. 원래 한도에 설계 작성/독립 검토/구현/최종 기능 검토를 포함하고, 기본 설계 검토1과 한도 내 수정 재검증을 사용한다. 불일치가 큰 구체적인 고위험 사안만 추가 전문가 후보로 삼는다. 새 중요한 사업 결정만 사용자에게 묻고 승인된 범위는 재사용한다. 역할 관점과 실제 native 실행을 구분한다.
+
+
+선택적 [엄격 결과 연결](../runtime/development-workflow.md#선택적-엄격-결과-연결-v1)은
+기계 verdict를 정확한 `pass|fail|unverified`로, 설명을 별도 basis로 작성한다.
+developer 자체 검사 pass 뒤 미래 독립 검토 AC의 unverified는 보존해 reviewer로 넘긴다.
+최종 reviewer는 모든 원래 AC pass가 필요하다. 자체 검사 fail/unverified·fail AC·필수 미해결 finding은 통과로 쓰지 않는다.
+원래 AC·role/stage/snapshot·native/source 및 receipt 일치를 상태 변경 전에 검사하고,
+문장형 판정이나 충돌은 오류로 돌려 현재 custody를 유지한다. unchecked fallback과 과거 기록 정정은 하지 않는다.
+내용 검토·Controller 완료·부모 종료/Stop/사용량 마감을 구분하며 지원 범위 밖 조합은 명시 거부한다.

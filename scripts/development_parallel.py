@@ -619,9 +619,13 @@ class Batch:
                         raise ValueError('independent_provider_session_required_across_batch')
             return self.controller(m, unit).attach(stage_id, execution)
 
-    def complete(self, *, unit_id, receipt, capture_manifest=None):
+    def complete(self, *, unit_id, receipt, capture_manifest=None, result_report=None):
         with locked(self.path.with_suffix('.lock'), self.project):
             m = self._read(); c = self.controller(m, self._unit(m, unit_id))
+            if result_report is not None:
+                if capture_manifest is not None or c.unit['plan'] is not None:
+                    raise ValueError('result_unsupported_combination')
+                return c.complete_report(receipt, result_report=result_report)
             return c.complete(receipt) if capture_manifest is None else c.checked_complete(receipt, capture_manifest=capture_manifest)
 
     def select_design(self, *, unit_id, decision):

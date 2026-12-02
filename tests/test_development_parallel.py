@@ -87,6 +87,30 @@ class ParallelTests(unittest.TestCase):
             data = ledger.read(); data['operations'][operation].update(state='released', outcome=outcome)
             ledger.write(data)
 
+    def test_checked_unplanned_unit_completion_and_conflict(self):
+        from test_development_result import report_for
+        self.enter(); v = self.launch('a')
+        result = dict(outcome='pass', self_test='pass', snapshot=dw.snapshot(self.project, v['files']),
+                      acceptance={k: 'pass' for k in v['acceptance']}, findings=[])
+        receipt = dict(id='checked-a', binding=v['binding'], stage_id=v['stage_id'], native=v['native'],
+                       observer='coordinator-example', source_tool='synthetic-worker-show', terminal='succeeded', result=result)
+        report = self.root / 'report.json'; report.write_text(json.dumps(report_for(receipt, 'developer')))
+        before = {p:p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        bad = copy.deepcopy(receipt); bad['result']['acceptance']['ACa'] = 'unverified'
+        with self.assertRaisesRegex(ValueError, 'receipt_conflict'):
+            self.batch.complete(unit_id='a', receipt=bad, result_report=report)
+        for p, raw in before.items(): self.assertEqual(raw, p.read_bytes())
+        self.assertEqual(self.batch.complete(unit_id='a', receipt=receipt, result_report=report)['role'], 'reviewer')
+        before = {p:p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        with self.assertRaisesRegex(ValueError, 'unsupported_combination'):
+            self.batch.complete(unit_id='a', receipt=receipt, result_report=report, capture_manifest='unused')
+        for p, raw in before.items(): self.assertEqual(raw, p.read_bytes())
+        self.release(v['native']['guard_operation_id'])
+        review = self.launch('a')
+        receipt.update(id='checked-review-a', stage_id=review['stage_id'], native=review['native'])
+        report.write_text(json.dumps(report_for(receipt, 'reviewer')))
+        self.assertEqual(self.batch.complete(unit_id='a', receipt=receipt, result_report=report)['phase'], 'completed')
+
     def test_independent_two_cap_two_through_entry_guard_and_aggregate_report(self):
         initial = self.enter()
         self.assertEqual((initial['max_active_workers'], initial['ready']), (2, ['a', 'b']))

@@ -59,3 +59,12 @@
 [이 역할의 적용 스킬](../.agents/skills/ai-role-verifier/SKILL.md)을 필요한 작업에 사용한다. [역할별 연결 기준](../skills/README.md)에 따라 스택·변경 범위에 맞는 원본만 읽고 실제 사용·수정·검증과 다음 역할에 전달할 내용을 결과에 남긴다. 설치 자체를 검토 완료로 간주하지 않는다.
 
 명시 [기술 설계 v1](../runtime/development-workflow.md#명시-기술-설계-계약-v1)의 design_reviewer는 원래 AC/current code/artifact에서 전제·누락·범위·관련 위험 경계를 독립 확인한다. 각 판정은 근거 있는 pass/fail/unverified, finding은 blocking/advisory로 구분하고 관련 없는 차원·취향 결함은 만들지 않는다. 요구된 관측에 필요한 fixture/record 누락을 실행 전에 식별한다. 설계 검토와 최종 기능·자체 테스트·UI/device·lifecycle/usage는 별도로 보고하고 이전 blocking 지적은 명시 재확인한다.
+
+
+선택적 [엄격 결과 연결](../runtime/development-workflow.md#선택적-엄격-결과-연결-v1)은
+기계 verdict를 정확한 `pass|fail|unverified`로, 설명을 별도 basis로 작성한다.
+developer 자체 검사 pass 뒤 미래 독립 검토 AC의 unverified는 보존해 reviewer로 넘긴다.
+최종 reviewer는 모든 원래 AC pass가 필요하다. 자체 검사 fail/unverified·fail AC·필수 미해결 finding은 통과로 쓰지 않는다.
+원래 AC·role/stage/snapshot·native/source 및 receipt 일치를 상태 변경 전에 검사하고,
+문장형 판정이나 충돌은 오류로 돌려 현재 custody를 유지한다. unchecked fallback과 과거 기록 정정은 하지 않는다.
+내용 검토·Controller 완료·부모 종료/Stop/사용량 마감을 구분하며 지원 범위 밖 조합은 명시 거부한다.
