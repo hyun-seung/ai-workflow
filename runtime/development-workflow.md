@@ -489,7 +489,11 @@ artifact는 명시한 제품 상대 JSON 경로이며 source 파일 목록과 �
 
 report는 technical_design, design_executions(정확한 result/version/hash/native refs), technical_design_review, independent_review, self_tests, omissions를 구분하며 필수 설계 누락/실패/미검증/stale/질문 미해결 시 완료하지 않는다. UI pre_design·화면/기기 관측·실제 lifecycle/usage와 별개다. 이 선언/증거 연결은 설계 진실·무결점·변조 불가능한 실행 횟수를 증명하지 않는다.
 
-초기 지원은 standalone Orca native-default/backend 흐름이다. Batch, UI plan, explicit execution_profiles, verification_only continuation, evidence correction과 확장의 조합은 명시 거절한다. 해당 확장이 없는 v2 및 UI v1/v2/v3의 계약·읽기/replay는 유지한다. routine 제품 업무에 control-file 전체 hash 감사를 추가하지 않는다. 이 기능 구현 자체는 동결된 이전 bootstrap으로 수행했으며 새 기술 설계 체인의 소급 증거가 아니다. 실제 새 native 설계→구현 smoke는 별도 미검증 범위다.
+초기 지원은 standalone Orca native-default/backend 흐름이다. Batch, UI plan, explicit execution_profiles, verification_only continuation, evidence correction과 확장의 조합은 명시 거절한다. 해당 확장이 없는 v2 및 UI v1/v2/v3의 계약·읽기/replay는 유지한다. routine 제품 업무에 control-file 전체 hash 감사를 추가하지 않는다. 이 기능 구현 자체는 동결된 이전 bootstrap으로 수행했으며 새 기술 설계 체인의 소급 증거가 아니다.
+
+후속 실제 연결 검증은 새 Entry와 현재 guard를 사용한 읽기 전용 계약 점검·자체 검사 과제로 수행했다. 설계 작성자·독립 설계 검토자·개발자·독립 기능 검토자의 네 별도 native 세션에서 사전 예약과 owning Entry/stage 인자를 유지했고, 같은 승인 설계 version/hash와 소스를 연결했다. 개발자의 실제 집중 검사 2개와 저장된 전후 근거를 별도 최종 검토자가 확인했다. 최종 report의 technical_design_review/self_tests/independent_review=pass와 workflow_complete=true, 동일 receipt replay의 Controller/Entry 바이트 보존을 확인했다. 네 정확한 종료·공식 사용량 수집·SQLite 사본/실제 수입·재처리와 기존 자료 보존, 원래 정책 복원까지 확인했다. 이는 제품 코드를 바꾸는 구현, UI·Batch 등의 미지원 조합, 앱 전체 자동 적용이나 시간·토큰 절감의 증거는 아니다.
+
+설계 artifact는 완료 뒤에도 기존 컨트롤러의 freshness/report 재조회에 필요하다. 원래 바인딩 경로의 최종 산출물을 보존하고 비공개 복구 사본을 연결한다. 임시 도구 정리를 이유로 참조 중인 artifact를 지운 뒤 과거 완료 snapshot을 현재 유효한 승인처럼 표시하지 않는다.
 
 기술 설계 v1의 실제 guard admission 보강: 기술 계약의 reserve는 명시한 owning Entry가 필요하다. `reserve(stage_id,intent,design_entry="/private/entry.json")`에 원래 before_controller/workflow 선택과 정책·AC·files가 일치하는 Entry를 전달한다. Entry 없이 low-level begin은 preview만 가능하며 실제 기술 계약 예약은 거절한다. 기존 no-contract API는 그대로다. 반환 view의 `guard_arguments`는 `--development-state <controller> --development-stage-id <stage>`이고, `technical_launch`는 `{version:1,controller,entry,entry_digest,binding,stage_id,intent,selection_hash,design,source}`다. Entry digest는 binding/controller/request/choice/policy_acceptance/observation만 묶고 native 관측 갱신은 선택 변경으로 오해하지 않는다. source는 해당 예약 시 제품 snapshot이며 design은 author에서 null, reviewer/implementation에서 정확한 artifact/version/hash binding이다. 예약 단계에 이 값을 저장하고 guard plan에도 그대로 보존한다.
 
