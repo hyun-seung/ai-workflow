@@ -36,6 +36,10 @@ python3 scripts/completion_hook.py --config /private/path/completion-hook.json -
 
 ## 이벤트 처리
 
+선택적 config 필드 `"ignored_session_ids": ["session_example"]`는 명시한 세션의 라우팅 제외만 뜻한다. 생략 또는 빈 목록은 기존 동작이다. 최대 64개이며 기존 identifier 문법(영숫자로 시작, 영숫자·`_.:-`, 최대 200자)의 문자열만 받는다. 중복·NUL·공백·다른 타입은 `invalid_ignored_session_ids`로 거부한다. trim·prefix·wildcard·역할/모델/공급자 추론은 없다. 유효한 전체 Stop 입력과 프로젝트 대조 뒤 정확히 일치하면 `ignored/explicit_session_exclusion`을 반환하고 원본 읽기·재시도·세션 receipt/metadata·DB 수입을 하지 않는다. CLI는 조용히 `{}`를 반환한다. 제외 세션의 토큰은 미측정이며 출처 인증이나 자동 조율자 수집을 뜻하지 않는다. 목록에 없는 등록 worker의 잘못된 출처는 계속 오류다.
+
+이 옵션은 측정 binding에서만 제외한다. 기존 여섯 config 필드와 event·run·plan·snapshot 검증은 그대로 유지하고 과거 receipt/metadata/DB를 고치지 않는다. 기존 collected 영수증은 무관한 제외 목록 추가 후 수집 replay와 복구 점검/재처리가 가능하다. 실제 측정 설정 변경은 계속 충돌이다. 운영 목록 적용은 별도 검토한 한 비공개 config를 백업한 뒤 수행하며 전역 hook/settings를 수정하지 않는다.
+
 - stdin은 최대 1 MiB JSON이며 중첩 깊이는 64단계로 제한한다. ledger·영수증의 컨테이너 형식도 검사하고 JSON 파서의 과도한 중첩 오류를 경고 경로로 처리한다. `Stop`·정확한 ID·절대 경로·stop 상태 형식과 유한 숫자를 검사한다. 마지막 응답·권한·모델 등의 원문 필드는 보관하지 않는다.
 - hook이 제공한 **한 원본 파일**만 읽으며 세션 폴더를 탐색하지 않는다. session_meta의 Orca 출처·session ID·cwd를 대조하고 task/dispatch에 맞는 opt-in ledger operation을 찾는다. ledger 조율자·프로젝트·Codex 공급자·수입 역할을 확인한다.
 - 비동기 hook이 native `task_complete` 기록보다 먼저 도착할 수 있다. 등록 영수증과 원본 flush를 각각 최대 5회, 0.5초 간격으로만 확인한다. 별도 서버·상시 감시·추가 모델 호출·Orca inbox polling은 없다. 맞는 배정이 없으면 ignored, 등록된 턴이 닫히지 않거나 측정 근거가 없으면 pending이며 DB에 0 토큰을 넣지 않는다.
@@ -45,6 +49,8 @@ python3 scripts/completion_hook.py --config /private/path/completion-hook.json -
 직접 재시도할 때도 보관한 동일 Stop payload를 stdin으로 전달한다. 다른 세션·경로·설정·run·계획으로 기존 영수증을 덮어쓰지 않는다. intent 없이 남은 고아 metadata 파일은 자동 채택하지 않고 명시 점검을 요구한다. 원본이 없거나 형식이 바뀐 경우 명시 점검이 필요하다. source 또는 ledger가 바뀐 상황을 자동 복구한다고 가정하지 않는다.
 
 ## 토큰 완료와 업무 완료의 구분
+
+정상 Stop 오류는 종료 0과 `{"systemMessage":"Usage collection failed: source_unavailable"}`처럼 고정 reason만 출력한다. 기존 분류기의 `session_identity_or_project_mismatch`, `source_assignment_rejected`, `invalid_completion_hook_config` 등과 `collection_database_error`/`collection_storage_error`를 사용하며 미지 오류는 `unknown`이다. 예외 원문·경로·ID·입력은 출력하지 않는다. 단계 추적은 선택적 진단 저장과 독립적이므로 저널 포화/사용 불가에도 동일하게 분류한다. pending 경고는 별도이며 `--print-hook` 실패는 안전한 reason을 stderr에 쓰고 종료 2다. 진단 용량 128은 별도 제한으로 유지하고 기록 삭제·회전·초기화로 우회하지 않는다. 이전 실제 경고의 정확한 역사적 원인은 증명되지 않았다.
 
 `Stop`은 프로세스 종료나 기능 AC 통과를 뜻하지 않는다. 이 경로의 `worker_exit_verified=false`, `task_acceptance_evaluated=false`를 유지한다. [기존 완료 처리기](completion.md)의 정확한 worker 종료 확인·프로필 확인·수용/보관·기본 Y 정리 정책은 별도로 적용한다. 이미 수집한 물리 구간은 같은 수치를 다시 수입해도 요청 합계에 중복으로 더하지 않는다.
 

@@ -56,7 +56,7 @@ def receipt(config, key):
     row = read_json(path); hook.bounded_json(row)
     if (not isinstance(row, dict) or type(row.get('version')) is not int or row['version'] != 1 or
             row.get('status') not in {'pending', 'collected'} or not isinstance(row.get('binding'), dict) or
-            set(row['binding']) != {'config', 'event'} or row['binding']['config'] != config):
+            set(row['binding']) != {'config', 'event'} or row['binding']['config'] != hook.measurement_config(config)):
         raise ValueError('recovery_receipt_binding_mismatch')
     event = row['binding']['event']
     if not isinstance(event, dict) or set(event) != {'session_id', 'turn_id', 'cwd', 'transcript_path'}:

@@ -4,6 +4,15 @@
 
 - Clarified unknown-version diagnosis and footer reasons, distinguishing legacy task history, current checkout observation, failed checks and actual applied release without rewriting historical records.
 
+## 0.0.4 — compatible explicit Stop routing and safe reasons; no tagged release
+
+- Optional bounded exact `ignored_session_ids` skips source access for explicitly excluded valid project Stop events; unlisted workers remain strict and excluded usage remains unmeasured.
+- Routing stays outside the original six-field measurement binding, preserving saved receipt/recovery replay without rewriting history or relaxing measurement/run/plan checks.
+- Stop warnings use fixed safe reason codes even when optional diagnostics are saturated or unavailable; unknown causes remain unknown. Descriptor append persistence and diagnostic capacity remain unchanged.
+- This task retains its previously applied 0.0.3 workflow version. Real private routing application and native lifecycle verification remain separate from code checks.
+- Verified 152 distinct focused methods and six independent risk groups with 28 CLI children. Applied one explicit coordinator exclusion to the existing private worker collector; a control event returned quiet JSON without source access, per-session artifacts or DB changes.
+- Confirmed both registered worker Stop receipts, SQLite import/replay and a closed reviewer's unchanged receipt recovery under the new routing config. A backend's later unbound followup made current dispatch usage unavailable; its replay refusal and original first-turn measurement were preserved. This does not establish complete coordinator or multi-turn usage, or the historical warning's exact cause.
+
 ## 0.0.3 — compatible checked-result requirement; no tagged release
 
 - Optional `result_requirement="required"` freezes checked completion at new ordinary Entry/Controller or unplanned Batch admission, retaining omission behavior and historical applied versions.

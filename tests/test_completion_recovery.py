@@ -32,6 +32,16 @@ class RecoveryTests(unittest.TestCase):
     def retry(self): return recovery.retry(hook.load_config(self.config_path), 'example', self.key())
     def receipts(self): return list(Path(self.config['directory']).glob('*.receipt.json'))
     def usage(self): return [e for e in self.data()['events'] if e['kind'] == 'usage']
+
+    def test_old_receipt_status_and_retry_accept_routing_only_config(self):
+        self.run_hook();original=self.receipts()[0].read_bytes()
+        self.config['ignored_session_ids']=['other_session'];self.save(self.config_path,self.config)
+        self.assertEqual(self.status()['request_status'],'observed_receipts_verified')
+        self.assertEqual(self.retry()['outcome'],'collected')
+        self.assertEqual(self.receipts()[0].read_bytes(),original)
+        config=hook.load_config(self.config_path);config['coordinator']='changed'
+        with self.assertRaisesRegex(ValueError,'recovery_receipt_binding_mismatch'):
+            recovery.receipt(config,self.key())
     def cli(self, *args):
         return subprocess.run([sys.executable, str(Path(recovery.__file__)), '--config', str(self.config_path), *args],
                               capture_output=True, text=True, timeout=10)

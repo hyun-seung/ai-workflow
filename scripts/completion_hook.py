@@ -14,9 +14,28 @@ from native_record import identifier, read_session, inspect_session
 from trace_observation import read_input, reject_nonfinite
 from trace_store import Store
 from trace_usage import import_usage
-from completion_diagnostics import Observation, checked_private_path
+from completion_diagnostics import Observation, checked_private_path, reason_code
 
 MAX_INPUT = 1024 * 1024
+MAX_IGNORED_SESSIONS = 64
+
+
+def ignored_sessions(config):
+    values = config.get('ignored_session_ids', [])
+    if not isinstance(values, list) or len(values) > MAX_IGNORED_SESSIONS:
+        raise ValueError('invalid_ignored_session_ids')
+    try:
+        for value in values: identifier(value)
+    except ValueError:
+        raise ValueError('invalid_ignored_session_ids') from None
+    if len(set(values)) != len(values): raise ValueError('invalid_ignored_session_ids')
+    return values
+
+
+def measurement_config(config):
+    # Routing has no measurement meaning. Keep the original six-field binding,
+    # including every other key, for old receipts and recovery verification.
+    return {key: value for key, value in config.items() if key != 'ignored_session_ids'}
 
 
 def bounded_json(value):
@@ -43,9 +62,10 @@ def load_config(filename):
         raise ValueError('hook_config_must_not_use_symlinks')
     path, raw, config = read_input(filename)
     bounded_json(config)
-    if (not isinstance(config, dict) or set(config) != {'version', 'project', 'ledger', 'directory', 'trace_db', 'coordinator'} or
+    if (not isinstance(config, dict) or set(config) - {'ignored_session_ids'} != {'version', 'project', 'ledger', 'directory', 'trace_db', 'coordinator'} or
             type(config['version']) is not int or config['version'] != 1):
         raise ValueError('invalid_completion_hook_config')
+    ignored_sessions(config)
     if not isinstance(config['project'], str): raise ValueError('invalid_hook_project')
     project = Path(config['project'])
     if not project.is_absolute() or not project.is_dir() or project.resolve() != project:
@@ -155,11 +175,27 @@ def observe(observation, method, *args, **kwargs):
         except Exception: pass  # Optional diagnostics must not change collection.
 
 
+class Invocation:
+    """Track classification phase even if optional persistence is unavailable."""
+    def __init__(self):
+        self.current = 'entry'
+        self.journal = None
+
+    def phase(self, phase):
+        self.current = phase
+        observe(self.journal, 'phase', phase)
+
+    def bind_event(self, event): observe(self.journal, 'bind_event', event)
+    def finish(self, **kwargs): observe(self.journal, 'finish', **kwargs)
+
+
 def _collect(config, payload, attempts=5, delay=0.5, observation=None):
     event = event_input(payload)
     observe(observation, 'bind_event', event)
     if Path(event['cwd']).resolve() != Path(config['project']):
         return dict(status='ignored', reason='different_project')
+    if event['session_id'] in ignored_sessions(config):
+        return dict(status='ignored', reason='explicit_session_exclusion')
     project = Path(config['project'])
     # Ignore unregistered sessions without creating per-session files. A short
     # bounded grace period covers a Stop racing the managed launch receipt.
@@ -177,7 +213,7 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None):
     key = digest(dict(session=event['session_id'], turn=event['turn_id']))
     observe(observation, 'phase', 'collection')
     receipt_path = private_file(Path(config['directory'])/(key+'.receipt.json'), project)
-    binding = dict(event=event, config=config)
+    binding = dict(event=event, config=measurement_config(config))
     # Five bounded reads accommodate an async Stop handler arriving before the
     # source writer flushes task_complete. There is no native inbox polling.
     with locked(receipt_path.with_suffix('.lock'), project):
@@ -271,7 +307,7 @@ def main(argv=None):
     parser.add_argument('--config', required=True)
     parser.add_argument('--print-hook', action='store_true', help='Print candidate definition only; never install or trust it')
     args = parser.parse_args(argv)
-    observation = None
+    observation = Invocation()
     try:
         if args.print_hook:
             load_config(args.config)
@@ -281,7 +317,7 @@ def main(argv=None):
             return 0
         # No destination is selected until all existing config validation passes.
         config = load_config(args.config)
-        try: observation = Observation(config)
+        try: observation.journal = Observation(config)
         except Exception: pass
         observe(observation, 'phase', 'payload')
         raw = sys.stdin.buffer.read(MAX_INPUT + 1)
@@ -298,8 +334,8 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError, RecursionError, sqlite3.Error) as error:
         observe(observation, 'finish', error=error)
         if args.print_hook:
-            print('Hook definition failed: '+type(error).__name__,file=sys.stderr);return 2
-        print(json.dumps({'systemMessage': 'Usage collection failed: ' + type(error).__name__}))
+            print('Hook definition failed: '+reason_code(error, observation.current),file=sys.stderr);return 2
+        print(json.dumps({'systemMessage': 'Usage collection failed: ' + reason_code(error, observation.current)}))
         return 0  # telemetry failure must never block/continue the work turn
 
 

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sqlite3
 import sys
 import uuid
 
@@ -29,6 +30,15 @@ EVENTS_NAME = 'events-v2.jsonl'
 PHASES = ('entry', 'payload', 'source', 'registration', 'collection')
 OUTCOMES = {'started', 'collected', 'ignored', 'pending', 'error'}
 REASONS = {
+    'explicit_session_exclusion', 'invalid_ignored_session_ids',
+    'invalid_completion_hook_config', 'invalid_hook_project',
+    'hook_config_must_not_use_symlinks', 'hook_project_must_be_existing_absolute_directory',
+    'hook_paths_must_be_absolute', 'hook_input_must_already_exist',
+    'diagnostic_path_invalid', 'diagnostic_file_invalid',
+    'hook_event_binding_conflict', 'hook_record_changed', 'hook_operation_binding_changed',
+    'hook_measurement_changed', 'hook_source_context_or_binding_changed',
+    'ambiguous_hook_operation', 'hook_orphan_record_requires_review', 'hook_trace_db_missing',
+    'collection_database_error', 'collection_storage_error',
     'none', 'unknown', 'different_project', 'no_registered_dispatch',
     'unregistered_or_unclosed_turn', 'hook_input_oversized', 'hook_json_too_deep',
     'only_stop_hook_supported', 'invalid_identifier', 'hook_source_path_unavailable',
@@ -174,6 +184,9 @@ def append_event(fd, raw, expected):
 
 def reason_code(error, phase):
     """Classify only known types/exact codes, never extract paths or line numbers."""
+    if phase == 'collection':
+        if isinstance(error, sqlite3.Error): return 'collection_database_error'
+        if isinstance(error, OSError): return 'collection_storage_error'
     if phase == 'source':
         if isinstance(error, (FileNotFoundError, NotADirectoryError)): return 'source_unavailable'
         if isinstance(error, PermissionError): return 'source_access_denied'
@@ -238,7 +251,8 @@ def validate(data):
                     raise ValueError('diagnostic_record_invalid')
             elif record['outcome'] == 'ignored':
                 if ((record['phase'], record['reason']) not in {
-                        ('payload', 'different_project'), ('registration', 'no_registered_dispatch'),
+                        ('payload', 'different_project'), ('payload', 'explicit_session_exclusion'),
+                        ('registration', 'no_registered_dispatch'),
                         ('source', 'no_registered_dispatch')} or
                         record['category'] != 'none' or 'event_key' not in record):
                     raise ValueError('diagnostic_record_invalid')

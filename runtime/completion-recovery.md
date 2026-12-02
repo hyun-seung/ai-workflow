@@ -1,5 +1,7 @@
 # 완료 수집 상태 점검과 명시 재처리
 
+선택적 `ignored_session_ids`는 Stop 라우팅만 제어하며 저장 측정 config binding에는 들어가지 않는다. 기존 여섯 필드·event·run·plan·snapshot·DB 대조는 그대로이며 과거 기록을 다시 쓰지 않는다. 무관한 세션 제외 목록 추가 뒤에도 과거 collected 상태 점검/replay는 가능하다. 실제 측정 설정 변경은 충돌로 남긴다. 제외된 세션은 수집·측정 완료로 세지 않고, 제외한 기존 이벤트의 retry는 수집 성공으로 승격하지 않는다. 목록 밖 worker의 출처 오류는 안전한 고정 reason 경고로 드러난다. 저널 포화는 별도 제한이며 이전 경고의 정확한 역사적 원인은 미확정이다. 운영 한 config 적용·genuine Stop·SQLite/replay·정책 복원은 코드 검사와 별도로 확인한다.
+
 `request_status`는 선택 요청의 배정과 저장된 조율자 관측을 진단한다. `unassociated_receipts`는 연결되지 않은 이벤트를 숨기지 않고 별도로 표시하며 `suggested_actions`는 검증된 pending의 단건 재처리 등 후속 행동을 안내한다. `coverage_summary`는 등록 worker 수·확인 영수증 수·DB에서 검증된 조율자 턴 수를 구분한다. 잘못된 조율자 관측은 `coordinator_observation_errors`에 남기고 집계에서 제외하며 해당 선택 범위의 `status`와 `request_status`를 `attention_required`로 만들고 상태 CLI는 1을 반환한다. 명시적으로 다른 요청을 선택했을 때는 그 오류를 섞지 않는다. 기존 전역 `status`·CLI 종료 코드는 유지하므로 전역 주의 상태와 선택 요청의 상태가 다를 수 있다.
 
 상태 점검은 원본 세션을 읽지 않는다. 작업 수용 뒤 현재 원본을 다시 검사하고 보관·정리·DB 마감까지 묶으려면 [요청 단위 일괄 마감](request-completion.md)을 사용한다.

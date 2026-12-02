@@ -43,6 +43,88 @@ class CompletionHookTests(unittest.TestCase):
     def run_hook(self,**args):return hook.collect(hook.load_config(self.config_path),self.payload,attempts=2,delay=0,**args)
     def data(self):return self.store.request('sample-request')
 
+    def cli(self, payload=None, *extra):
+        return subprocess.run([sys.executable, hook.__file__, '--config', str(self.config_path), *extra],
+                              input=json.dumps(self.payload if payload is None else payload),
+                              capture_output=True, text=True, timeout=10)
+
+    def test_explicit_ignore_precedes_source_retry_and_session_artifacts(self):
+        self.config['ignored_session_ids']=['session_example'];self.save(self.config_path,self.config)
+        self.source.unlink();before=self.data()
+        with patch.object(hook,'read_session',side_effect=AssertionError('source read')), patch.object(hook.time,'sleep') as sleep:
+            self.assertEqual(self.run_hook(),dict(status='ignored',reason='explicit_session_exclusion'))
+            sleep.assert_not_called()
+        self.assertFalse(Path(self.config['directory']).exists());self.assertEqual(before,self.data())
+        result=self.cli();self.assertEqual(result.returncode,0);self.assertEqual(result.stdout,'{}\n')
+        self.assertEqual(list(Path(self.config['directory']).glob('*.json')),[])
+        self.assertEqual(before,self.data())
+        with self.assertRaises(ValueError):self.run_hook_payload(dict(self.payload,hook_event_name='Other'))
+        self.payload['cwd']=str(self.root)
+        self.assertEqual(self.run_hook()['reason'],'different_project')
+
+    def run_hook_payload(self,payload):
+        return hook.collect(hook.load_config(self.config_path),payload,attempts=1,delay=0)
+
+    def test_ignore_exact_boundary_and_invalid_lists(self):
+        for ignored in [['session_exampl'],['session_example_extra'],[]]:
+            self.config['ignored_session_ids']=ignored;self.save(self.config_path,self.config)
+            self.rows[0]['payload']['id']='wrong';self.write_source()
+            with self.subTest(ignored=ignored),self.assertRaisesRegex(ValueError,'session_identity_or_project_mismatch'):
+                self.run_hook()
+        for ignored in [None,'session_example',{},[1],[' session_example'],['session_example '],['*'],['bad\x00id'],
+                        ['session_example','session_example'],['s'+str(i) for i in range(65)]]:
+            self.config['ignored_session_ids']=ignored;self.save(self.config_path,self.config)
+            with self.subTest(ignored=ignored),self.assertRaises(ValueError):hook.load_config(self.config_path)
+            result=self.cli();self.assertEqual(result.returncode,0)
+            self.assertEqual(json.loads(result.stdout),{'systemMessage':'Usage collection failed: invalid_ignored_session_ids'})
+        self.assertFalse(Path(self.config['directory']).exists())
+
+    def test_old_collected_binding_replays_with_routing_only_change(self):
+        result=self.run_hook();files={p:p.read_bytes() for p in Path(self.config['directory']).glob('*.json')}
+        self.assertEqual(result['binding']['config'],self.config)
+        self.config['ignored_session_ids']=['other_session'];self.save(self.config_path,self.config)
+        self.assertTrue(self.run_hook()['replay'])
+        self.assertEqual(files,{p:p.read_bytes() for p in files})
+        for key in ('coordinator','ledger','trace_db','directory','project','version'):
+            config=hook.load_config(self.config_path);config[key]=str(config[key])+'_changed'
+            self.assertNotEqual(hook.measurement_config(config),result['binding']['config'])
+        config=hook.load_config(self.config_path);config['trace_db']=str(self.private/'other.sqlite3')
+        with self.assertRaisesRegex(ValueError,'hook_event_binding_conflict'):
+            hook.collect(config,self.payload,attempts=1,delay=0)
+
+    def test_safe_error_output_without_diagnostics(self):
+        import sqlite3
+        for error,reason in [(FileNotFoundError('/PRIVATE'),'source_unavailable'),
+                             (ValueError('unsupported_assignment_header'),'source_assignment_rejected'),
+                             (ValueError('PRIVATE secret path'),'unknown')]:
+            output=io.StringIO()
+            with io.TextIOWrapper(io.BytesIO(json.dumps(self.payload).encode())) as stdin:
+                with patch.object(hook,'Observation',side_effect=OSError('PRIVATE')), patch.object(hook,'read_session',side_effect=error), patch.object(sys,'stdin',stdin),patch.object(sys,'stdout',output):
+                    self.assertEqual(hook.main(['--config',str(self.config_path)]),0)
+            self.assertEqual(json.loads(output.getvalue()),{'systemMessage':'Usage collection failed: '+reason})
+        output=io.StringIO()
+        with io.TextIOWrapper(io.BytesIO(json.dumps(self.payload).encode())) as stdin:
+            with patch.object(hook,'append_usage',side_effect=sqlite3.OperationalError('PRIVATE')),patch.object(sys,'stdin',stdin),patch.object(sys,'stdout',output):
+                self.assertEqual(hook.main(['--config',str(self.config_path)]),0)
+        self.assertIn('collection_database_error',output.getvalue());self.assertNotIn('PRIVATE',output.getvalue())
+
+    def test_subprocess_safe_source_errors_and_print_hook_failure(self):
+        for mutation,reason in [('missing','source_unavailable'),('identity','session_identity_or_project_mismatch'),
+                                ('assignment','source_assignment_rejected')]:
+            self.write_source()
+            if mutation=='missing':self.source.unlink()
+            elif mutation=='identity':
+                rows=copy.deepcopy(self.rows);rows[0]['payload']['id']='wrong'
+                self.source.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            else:
+                self.source.write_text(self.source.read_text().replace('task_example','bad task'))
+            result=self.cli();self.assertEqual(result.returncode,0)
+            self.assertEqual(json.loads(result.stdout),{'systemMessage':'Usage collection failed: '+reason})
+            self.assertNotIn('Traceback',result.stderr)
+        self.config['ignored_session_ids']=None;self.save(self.config_path,self.config)
+        result=self.cli(None,'--print-hook');self.assertEqual(result.returncode,2)
+        self.assertEqual(result.stderr,'Hook definition failed: invalid_ignored_session_ids\n')
+
     def test_closed_registered_stop_imports_once_and_preserves_actors(self):
         before=self.data();result=self.run_hook();after=self.data()
         usage=[e for e in after['events'] if e['kind']=='usage']

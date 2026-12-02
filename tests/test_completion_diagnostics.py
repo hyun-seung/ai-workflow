@@ -174,6 +174,33 @@ class CompletionDiagnosticsTests(unittest.TestCase):
         self.assertLessEqual(len(prior), diagnostic.MAX_APPEND_BYTES)
         self.assertLessEqual(len(list(self.journal.parent.iterdir())), 2)
 
+    def test_explicit_ignore_is_fixed_payload_outcome_without_source_or_receipt(self):
+        self.config['ignored_session_ids']=['session_example'];self.save(self.config_path,self.config)
+        self.source.unlink();before=self.data()
+        self.assertEqual(self.cli(),{})
+        self.assertEqual((self.terminal()['phase'],self.terminal()['reason']),
+                         ('payload','explicit_session_exclusion'))
+        self.no_receipt();self.assertEqual(before,self.data())
+        self.assertEqual(list(Path(self.config['directory']).glob('*.metadata.json')),[])
+
+    def test_safe_failures_survive_saturation_and_unavailable_journal(self):
+        prior=self.create_legacy(diagnostic.MAX_INVOCATIONS,final=True)
+        self.source.unlink()
+        self.assertEqual(self.cli(),{'systemMessage':'Usage collection failed: source_unavailable'})
+        self.assertEqual(self.cli('{'),{'systemMessage':'Usage collection failed: malformed_json'})
+        self.source.write_text('PRIVATE invalid json\n')
+        self.assertEqual(self.cli(),{'systemMessage':'Usage collection failed: unknown'})
+        self.assertEqual(self.legacy.read_bytes(),prior)
+        self.assertEqual(self.journal.read_bytes(),b'');self.no_receipt()
+        self.config['directory']=str(self.private/'unavailable_hooks')
+        parent=Path(self.config['directory']);parent.mkdir(mode=0o700)
+        (parent/'invocations').write_text('PRIVATE unavailable');self.save(self.config_path,self.config)
+        self.source.unlink()
+        self.assertEqual(self.cli(),{'systemMessage':'Usage collection failed: source_unavailable'})
+        self.source.write_text('PRIVATE invalid json\n')
+        self.assertEqual(self.cli(),{'systemMessage':'Usage collection failed: unknown'})
+        self.no_receipt();self.assertFalse(any(e['kind']=='usage' for e in self.data()['events']))
+
     def test_concurrent_cli_invocations_preserve_valid_history_and_bounded_count(self):
         self.payload['cwd'] = str(self.root)
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
