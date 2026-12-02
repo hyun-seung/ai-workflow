@@ -23,8 +23,10 @@ strict gate는 유지한다. 기존 현재 캡처를 새 독립 검토자가 판
 현재 승인 용량으로 동시성을 정한다. 과거 fixed1이나 역할 관례만으로 edge를 만들지 않는다. 안정된 API
 계약의 분리된 backend/frontend와 준비된 fixture/검토 준비는 지원되는 Batch 범위에서 무관한 구현과
 겹칠 수 있다. 최종 독립 판정은 완성된 변경 없는 snapshot을 사용한다. ordinary plan 내부는 현재 순차이고
-동일 plan의 visual/functional 동시 검토는 미지원이다. Batch는 read/read도 배타 경로로 잡는다. 이 프로그램
-한계와 계획 누락을 구분하고 불가피한 순차 이유를 짧게 남긴다. 잠금 엔진 확장은 이 지침의 적용이 아니다.
+동일 plan의 visual/functional 동시 검토는 미지원이다. Batch v1은 read/read도 배타 경로로 잡고, 새 요청의
+명시 v2는 안정된 읽기만 공유한다. 쓰기/읽기 양방향·공유 배타 자원은 계속 충돌하며 같은 ledger의 기존
+범위와 한도도 검사한다. 버전·범위·정확한 guard 인자를 유지하고 불가피한 순차 이유를 짧게 남긴다.
+선언 검사는 앱 전체 가로채기나 OS 권한 경계가 아니며 실제 native 병렬 실행은 별도 검증 대상이다.
 
 기존 선택적 결과/timing 항목에는 실제 관측한 writing/test/browser/review/coordination/wait의 시작·끝·기간과
 근거만 적고 unknown은 null로 둔다. critical path·overlap·queue/tool/user wait·조율 마감을 구분하고 겹친 기간을

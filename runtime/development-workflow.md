@@ -4,7 +4,7 @@
 
 ## 명시적 개발 진입과 보고
 
-독립 작업 단위가 여럿이면 아래 [선택적 batch v1](#의존성에-따른-선택적-batch-v1)로 같은 요청의 동시 한도를 선택한다. 기존 단일 단위 Entry의 개발 → 검토, UI 계획 내부 순서는 의존성이 있으므로 순차로 유지한다.
+독립 작업 단위가 여럿이면 아래 [선택적 Batch](#의존성에-따른-선택적-batch-v1)로 같은 요청의 동시 한도를 선택한다. 기존 단일 단위 Entry의 개발 → 검토, UI 계획 내부 순서는 의존성이 있으므로 순차로 유지한다.
 
 복합 개발의 현재 진입은 `scripts/development_entry.py`의 `Entry` API와 기존 `development_workflow.py entry/report` CLI다. 정책 없는 복합 요청에서 절차를 생략해 단독 구현하는 것은 누락이다. 도구 미지원과 진입·선택 누락은 별개다. 이 API가 생기기 전 작업을 사후 기록해 사전 실행으로 바꾸지 않는다.
 
@@ -152,6 +152,10 @@ physical provider/session은 앱 handle을 바꿔도 거부한다. 원본 작성
 
 `propose` 입력은 `{plan,native,max_active_workers,reason,config?}`다. `plan`은 `{version:1,acceptance,units}`이며 모든 원래 AC를 적는다. 각 unit은 정확히 `{id,acceptance_ids,files,reads,writes,resources,depends_on,plan}`이다. `files`는 현재 snapshot으로 검토할 명시 파일 목록, reads/writes는 프로젝트 상대 경로(디렉터리 prefix 포함), resources는 같은 프로젝트의 공유 배타 자원 이름, depends_on은 선행 unit ID다. unit의 plan은 기존 명시 역할 계획 또는 null(개발자 → 검증자)이다. 모든 unit과 원래 AC는 필수이고, 각 unit의 독립 검토까지 끝나야 후속 unit이 준비된다. 계획 안의 기능·시각·사람 선택 gate는 기존 Controller가 그대로 검사한다.
 
+공유 읽기가 필요한 **새 요청만** 같은 필드의 `plan.version=2`로 선택한다. v1은 reads도 배타 범위로 유지하며 기존 manifest·Controller·Entry·guard 기록에 빈 필드를 추가하거나 이관하지 않는다. v2의 reads끼리는 같은 파일·디렉터리 prefix를 공유할 수 있고, 한쪽이라도 writes인 겹침과 같은 resources는 배타적이다. 같은 경로를 reads/writes에 모두 적으면 쓰기 충돌이 우선한다. 버전·범위는 selection hash와 각 guard operation의 정확한 계획에 고정되므로 모드·경로 변경은 기존 예약의 replay가 아니다.
+
+최소 v2 계획 예시는 `{"version":2,"acceptance":{"AC1":"검토할 동작"},"units":[{"id":"server","acceptance_ids":["AC1"],"files":["server.py"],"reads":["contract.md"],"writes":["server.py"],"resources":[],"depends_on":[],"plan":null}]}`다. 여러 unit이 `contract.md`를 읽으면서 서로 다른 파일을 수정할 수 있다. reads/writes는 각각 최대 32개로 기존 경로 검사를 받으며 resources는 최대 64개다. scope 선언만으로 임의 쓰기 권한이 제한되는 것은 아니다.
+
 native는 정확히 `{client,status,capacity,source_ref,observer}`다. 공식 도구에서 확인한 Orca 지원·용량 근거를 기록하고 capacity를 양의 정수로 전달한다. unknown은 capacity/source_ref/observer가 null이며 `native_check_required`다. available이어도 capacity가 없으면 확인 대기이고, 확인된 unavailable 또는 미지원 Codex/Paseo adapter는 unavailable이다. 용량을 설치·모델명에서 추측하지 않는다. 관측은 조율자의 assertion이며 런타임 인증이나 자동 용량 탐지가 아니다.
 
 프로그램은 선행 조건을 만족하는 가능한 준비 집합과 경로·자원 충돌을 검사한다. 관측한 native capacity, 요청의 명시 상한, 유효 harness의 더 좁은 상한, 의존성 그래프의 호환 가능한 폭 중 최솟값을 유한 `max_active_workers`로 제안한다. 첫 준비 집합이 하나여도 선행 작업 뒤 독립 작업 둘이 준비되면 상한은 2일 수 있다. 선택 이유와 decision_maker를 동결하며, 실제 `ready_count`·`occupied_count`와 최대 예산을 구분한다. 필수 구현·검토 전체가 누적 정책 한도에 들지 않으면 admission을 거부한다. 수정 후에도 남은 필수 검토 예산을 포함해 예약을 검사한다.
@@ -179,7 +183,11 @@ CLI는 `python3 scripts/development_parallel.py <command> --project <project> --
 
 공유 guard directory의 별도 `development-batches.json`은 요청 ID를 원래 batch 상태 경로·선택 hash에 묶는다. 기존 dispatches.json 형식은 바꾸지 않는다. 아직 guard에 제출하지 않은 intent가 있어도 다른 상태 경로로 같은 요청을 재생성할 수 없고, 부분 admission 뒤에는 원래 경로로 재개한다. reserve는 고유 operation/actor를 먼저 내구 저장하고 `submit_once`와 guard 인자를 반환한다. guard의 `--request-id`, `--operation-id`, `--directory`, `--project`, `--worktree current`, 두 상한, 반복 `--writes`·`--depends-on`, usage actor/role을 그대로 사용하고 실제 spec과 usage task title을 붙인다. 모든 unit의 follow-up·수정·검토는 같은 논리 요청의 누적 quota를 소비한다. 시작 명령은 차례로 제출하되 앞선 worker의 작업 완료까지 기다릴 필요는 없다. 재시작·응답 유실은 동일 operation을 조정하며 reserve replay는 submit_once를 재발급하지 않는다. 단위별 Controller를 wrapper 밖에서 직접 예약하거나 다른 ledger/request를 만드는 것은 지원된 batch 경로가 아니다.
 
-기존 guard의 배타 쓰기 잠금에 **읽기와 쓰기 경로 모두** 및 `.development-resources/<hash>` 자원 잠금 이름을 전달한다. 실제 잠금 파일이나 worktree를 만들지 않는다. 이 보수적 v1은 읽기/읽기 겹침도 순차 처리한다. disjoint 작업은 병렬이며 write/read, prefix, 공유 자원은 제외된다. 선언 범위는 임의 worker 쓰기를 OS에서 차단하는 sandbox가 아니다. wrapper의 아직 제출하지 않은 intent와 guard의 launching/unknown/bound(대기·closing 포함)는 슬롯을 유지한다. 완료 영수증만으로 해제하지 않고 공식 refresh의 released를 확인한다. 기존 guard의 거절·회수 절차를 사용하며 자동 재시도·poller는 없다.
+v1은 guard의 `writes`에 읽기·쓰기 경로 모두와 `.development-resources/<hash>` 자원 이름을 전달한다. v2는 `reserve()['guard']`에 `access_mode: "shared-read-v1"`, 정규 절대 `reads`, 쓰기와 같은 자원 이름을 합친 `writes`를 반환한다. CLI는 이 값을 `--access-mode shared-read-v1`과 반복 `--reads`·`--writes`로 그대로 전달한다. 자원 경로는 이름일 뿐 실제 파일·worktree를 만들지 않는다. guard는 같은 ledger의 다른 요청·legacy 배타 범위까지 기존 잠금 안에서 검사하며 attach/report도 정확한 모드·읽기·쓰기·의존성을 대조한다. Batch의 ready 관측만으로 native 예약이 보장되지는 않는다.
+
+v2의 폭·ready·최종 guard 승인과 활성 실행 attach/report는 [동일한 별칭 비교](delegation.md)를 사용한다. 명시 경로 및 유한 상위 경로의 device/inode와 casefold·NFD suffix로 같은 파일·디렉터리 및 없는 하위 경로의 겹침을 판정하고 원래 선언은 저장된 그대로 유지한다. 쓰기/읽기 또는 쓰기/쓰기 비교에 기존 디렉터리가 포함되면 숨은 하드링크·mount 별칭을 재귀 탐색 없이 배제할 수 없어 보수적으로 충돌한다. 디렉터리 읽기끼리의 공유와 명시 파일 단위의 분리된 읽기/쓰기는 허용한다. legacy/새 모드 양방향에도 적용하지만 legacy끼리의 의미·bytes는 바꾸지 않는다. 조회 실패·지원 밖 경로는 새 예약을 막고 알려진 intent/native·취소·release는 유지한다. 실제 파일시스템의 예약 이후 변경까지 고정하는 권한 경계는 아니다.
+
+새 guard 접근 모드는 current worktree의 start만 지원하며 followup/retry·routing-choice·명시 development profile 조합은 거부한다. 프로필이 없는 기존 Batch와 독립적인 dispatch brief 검사는 유지한다. wrapper의 미제출 intent와 guard의 launching/unknown/not_started/bound(대기·closing 포함)는 슬롯을 유지한다. 완료 영수증만으로 해제하지 않고 공식 refresh의 released를 확인한다. 기존 거절·회수 절차를 사용하며 자동 재시도·poller·launcher는 없다. 같은 plan 내부의 시각/기능 검토 동시 실행은 여전히 미지원이고, 선언은 OS sandbox나 앱 전체 가로채기가 아니다. 합성 결과로 실제 native 병렬 실행이나 시간·토큰 절감을 주장하지 않는다.
 
 종합 report는 누락·실패·취소·미해결 지적·오래된 snapshot, 요청 전체의 작성자/검토자 provider 세션 충돌, 미해제·불명확 operation을 완료로 처리하지 않는다. 역할 스킬 읽기·같은 AI 관점·단위 완료는 독립 검토나 전체 완료를 대신하지 않는다. 합성 테스트는 이 프로그램 경계의 증거이며 새 실제 native 병렬 체인의 실증이 아니다. 실제 용량·시작·종료·사용량 증거는 별도로 수집한다.
 

@@ -1,7 +1,7 @@
 """Opt-in finite work-unit batch around Entry/Controller; never launches a worker.
 
 All units use one logical request, coordinator ledger and cumulative quota.
-Declared reads are conservative exclusive guard scopes, not an OS sandbox.
+Batch v1 reads are exclusive; explicit v2 shares reads, not an OS sandbox.
 """
 import argparse
 import copy
@@ -14,7 +14,7 @@ from pathlib import Path
 import development_workflow as dw
 from development_entry import Entry, native_check, ref
 from development_plan import sequence, validate_plan
-from dispatch_guard import Ledger
+from dispatch_guard import Ledger, SHARED_READ, access_conflict, access_scopes, normalize_access
 from harness_policy import load as harness_policy
 from lifecycle_io import digest, locked, private_file, read_json, save
 from native_record import identifier
@@ -28,7 +28,7 @@ def positive(value):
 
 def validate_batch_plan(project, value, *, check_files=True):
     value = copy.deepcopy(dw.exact(value, 'version acceptance units'))
-    if type(value['version']) is not int or value['version'] != 1:
+    if type(value['version']) is not int or value['version'] not in (1, 2):
         raise ValueError('unsupported_batch_version')
     ac = value['acceptance']
     if not isinstance(ac, dict) or not 1 <= len(ac) <= 64:
@@ -67,6 +67,9 @@ def validate_batch_plan(project, value, *, check_files=True):
                 declared = u['writes'] if u['plan']['pre_design'] == 'fresh' else u['reads'] + u['writes']
                 if not any(Path(artifact).is_relative_to(Path(p)) for p in declared):
                     raise ValueError('design_artifact_requires_declared_scope')
+        if value['version'] == 2:
+            # Validate even a single unit, which has no pairwise conflict check.
+            normalize_access(project, unit_access(project, u, 2), check_files=check_files)
     if covered != set(ac): raise ValueError('unassigned_original_acceptance')
     done = set()
     while len(done) < len(ids):
@@ -84,19 +87,29 @@ def scopes(project, unit):
 
 
 def conflict(a, b):
-    return any(Path(x).is_relative_to(Path(y)) or Path(y).is_relative_to(Path(x)) for x in a for y in b)
+    return access_conflict({'writes': a}, {'writes': b})
 
 
-def compatible(project, units, limit):
+def unit_access(project, unit, version=1):
+    if version == 1: return dict(writes=scopes(project, unit))
+    # Resource lock names remain exclusive and collide with legacy synthetic
+    # writes. They never create a directory, file lock or worktree.
+    return dict(access_mode=SHARED_READ, reads=sorted(str(project / p) for p in unit['reads']),
+                writes=sorted(set([str(project / p) for p in unit['writes']] +
+                    [str(project / '.development-resources' / digest(r)) for r in unit['resources']])))
+
+
+def compatible(project, units, limit, version=1):
     # At most four units; exact bounded subset selection avoids a greedy false cap.
     for size in range(min(limit, len(units)), 0, -1):
         for subset in itertools.combinations(units, size):
-            if all(not conflict(scopes(project, a), scopes(project, b)) for a, b in itertools.combinations(subset, 2)):
+            if all(not access_conflict(unit_access(project, a, version), unit_access(project, b, version))
+                   for a, b in itertools.combinations(subset, 2)):
                 return [u['id'] for u in subset]
     return []
 
 
-def width(project, units):
+def width(project, units, version=1):
     # Enumerate all reachable completed frontiers, not just initial ready nodes.
     best = 1
     for size in range(len(units) + 1):
@@ -104,7 +117,7 @@ def width(project, units):
             done = {u['id'] for u in subset}
             if any(not set(u['depends_on']) <= done for u in subset): continue
             ready = [u for u in units if u['id'] not in done and set(u['depends_on']) <= done]
-            best = max(best, len(compatible(project, ready, len(units))))
+            best = max(best, len(compatible(project, ready, len(units), version)))
     return best
 
 
@@ -179,12 +192,22 @@ class UnitController(dw.Controller):
         super()._guard(execution, role)
         if execution['guard_directory'] != self.manifest['guard_directory']:
             raise ValueError('batch_shared_ledger_required')
-        data = self.batch.ledger(self.manifest).read()
-        operation = data['operations'][execution['guard_operation_id']]
-        p = operation['plan']
-        if (p.get('writes') != scopes(self.project, self.unit) or p.get('worktree') != 'current' or
-                p.get('depends_on') != self.batch.dependencies(self.manifest, self.unit, execution['guard_operation_id'])):
-            raise ValueError('batch_guard_scope_or_dependency_mismatch')
+        ledger = self.batch.ledger(self.manifest)
+        with ledger.lock():
+            data = ledger.read()
+            operation = data['operations'][execution['guard_operation_id']]
+            p = operation['plan']
+            expected = unit_access(self.project, self.unit, self.manifest['selection']['plan']['version'])
+            actual = {k: p[k] for k in ('access_mode', 'reads', 'writes') if k in p}
+            if (actual != expected or p.get('worktree') != 'current' or
+                    p.get('depends_on') != self.batch.dependencies(self.manifest, self.unit, execution['guard_operation_id'])):
+                raise ValueError('batch_guard_scope_or_dependency_mismatch')
+            if operation['state'] != 'released':
+                for key, other in data['operations'].items():
+                    if (key != execution['guard_operation_id'] and other['state'] != 'released' and
+                            (p.get('access_mode') == SHARED_READ or other['plan'].get('access_mode') == SHARED_READ) and
+                            access_conflict(p, other['plan'])):
+                        raise ValueError('batch_guard_active_access_conflict')
 
 
 class Batch:
@@ -261,7 +284,7 @@ class Batch:
         if native['client'] != 'orca': return dict(decision='unavailable', reason='unsupported_reservation_adapter')
         h = harness_policy(self.project, config)
         cap = min(max_active_workers, native['capacity'], h['limits']['max_active_workers'] or max_active_workers,
-                  width(self.project, p['units']))
+                  width(self.project, p['units'], p['version']))
         policy = dw.policy_snapshot(self.project)
         if policy is None or not policy['value']['enabled']: return dict(decision='opt_in_required')
         if (h['limits']['max_dispatches_per_request'] is not None and
@@ -270,12 +293,12 @@ class Batch:
         if sum(len(roles(u)) for u in p['units']) > policy['value']['max_dispatches']:
             raise ValueError('insufficient_required_review_budget')
         selection = dict(plan=p, native=copy.deepcopy(native), requested_max_active_workers=max_active_workers,
-                         max_active_workers=cap, dependency_width=width(self.project, p['units']), reason=reason,
+                         max_active_workers=cap, dependency_width=width(self.project, p['units'], p['version']), reason=reason,
                          decision_maker=h['delegation_decision_maker'], harness_limits=h['limits'],
                          policy=dict(sha256=policy['sha256'], limits=policy['value']))
         ready = [u for u in p['units'] if not u['depends_on']]
         return dict(decision='workflow', selection=selection, selection_sha256=digest(selection),
-                    ready=compatible(self.project, ready, cap))
+                    ready=compatible(self.project, ready, cap, p['version']))
 
     def enter(self, *, choice, policy_acceptance=None, concurrency_acceptance=None,
               guard_directory=None, **proposal):
@@ -445,7 +468,7 @@ class Batch:
             directory=m['guard_directory'], project=str(self.project), worktree='current',
             max_active_workers=m['selection']['max_active_workers'],
             max_dispatches_per_request=m['policy_acceptance']['limits']['max_dispatches'],
-            writes=scopes(self.project, unit), depends_on=dependencies,
+            **unit_access(self.project, unit, m['selection']['plan']['version']), depends_on=dependencies,
             usage_actor_id=intent['usage_actor_id'], usage_role={'developer': 'backend', 'reviewer': 'verifier',
                 'backend': 'backend', 'frontend': 'frontend', 'pre_design': 'designer', 'visual_review': 'designer'}[stage['role']])
 
@@ -505,8 +528,17 @@ class Batch:
                 all(data['operations'].get(op, {}).get('state') == 'released' and
                     data['operations'][op].get('outcome') == 'succeeded'
                     for op, owner in reserved.items() if owner == uid)}
-        active_scopes = [row['plan'].get('writes', []) for row in data['operations'].values() if row['state'] != 'released']
-        active_scopes += [scopes(self.project, u) for u in m['selection']['plan']['units']
+        version = m['selection']['plan']['version']
+        active_scopes = []
+        for op, row in data['operations'].items():
+            if row['state'] == 'released': continue
+            try:
+                access_scopes(row['plan'])
+                active_scopes.append(row['plan'])
+            except ValueError as error:
+                # Keep known ledger custody visible even when access is corrupt.
+                contract_errors['guard:' + op] = str(error)
+        active_scopes += [unit_access(self.project, u, version) for u in m['selection']['plan']['units']
                           if any(op in occupied for op, owner in reserved.items() if owner == u['id'])]
         cap = min([limits['max_active_workers']] + [data['requests'][o['request_id']]['max_active_workers']
                   for o in data['operations'].values() if o['state'] != 'released'])
@@ -518,11 +550,21 @@ class Batch:
                 seq = roles(u)
                 pending += len(seq) - seq.index(stage['role']) - (stage['intent'] is not None)
             if (s['phase'] == 'ready' and stage['intent'] is None and set(u['depends_on']) <= done and
-                    not any(op in occupied for op, owner in reserved.items() if owner == u['id']) and
-                    not any(conflict(scopes(self.project, u), other) for other in active_scopes)):
-                candidates.append(u)
+                    not any(op in occupied for op, owner in reserved.items() if owner == u['id'])):
+                try:
+                    access = unit_access(self.project, u, version)
+                    if version == 2: normalize_access(self.project, access)
+                    if not any(access_conflict(access, other) for other in active_scopes): candidates.append(u)
+                except ValueError as error:
+                    # Filesystem uncertainty blocks new work, not observation or
+                    # cancellation of already-owned intent/native identities.
+                    contract_errors['access:' + u['id']] = str(error)
         budget_ok = None if contract_errors else len(used) + pending <= limits['max_dispatches_per_request']
-        ready = compatible(self.project, candidates, max(0, cap - len(occupied))) if budget_ok else []
+        try:
+            ready = compatible(self.project, candidates, max(0, cap - len(occupied)), version) if budget_ok else []
+        except ValueError as error:
+            contract_errors['access:selection'] = str(error)
+            ready, budget_ok = [], None
         # All requests constrain scheduling. Only this request's reservations and
         # ledger rows constrain its completion; unowned same-request rows count.
         request_occupied = occupied & used

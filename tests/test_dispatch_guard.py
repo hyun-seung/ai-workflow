@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -37,6 +38,31 @@ def reserve_race(directory,project,number,gate,output):
         ledger.reserve('request_example','op_'+str(number),plan(project),{'max_active_workers':1,'max_dispatches_per_request':4})
         output.put('reserved')
     except (ValueError,OSError):output.put('stopped')
+
+
+def shared_admission_race(directory, project, number, access, limits, gate, output):
+    """Separate OS processes, synthetic ledger and fake native invocation only."""
+    calls = 0
+    def fake_native(*args):
+        nonlocal calls
+        calls += 1
+        return receipt(number), 0
+    ledger = dg.Ledger(directory, project, 'coordinator_example')
+    gate.wait(5)
+    result = 'lock_contention'
+    with patch.object(dg, 'invoke', side_effect=fake_native):
+        for _ in range(40):
+            try:
+                dg.launch(ledger, 'request_example', 'race_' + str(number), plan(project, **access),
+                          'Synthetic only', limits, '/never-executed')
+                result = 'reserved'
+                break
+            except ValueError as error:
+                result = str(error)
+                if result != 'lifecycle_already_running': break
+                # Same operation only; a failed capture replays without invoking.
+                time.sleep(.01)
+    output.put((result, calls))
 
 
 class BriefParserTests(unittest.TestCase):
@@ -391,6 +417,330 @@ class GuardTests(unittest.TestCase):
         results=[output.get(timeout=2) for _ in procs]
         self.assertEqual(results.count('reserved'),1)
         self.assertEqual(len(self.ledger.read()['operations']),1)
+
+
+class SharedReadGuardTests(unittest.TestCase):
+    setUp = GuardTests.setUp
+    release = GuardTests.release
+
+    def access(self, reads=(), writes=()):
+        return dict(access_mode=dg.SHARED_READ, reads=[str(self.project / p) for p in reads],
+                    writes=[str(self.project / p) for p in writes])
+
+    def test_same_file_prefix_matrix_and_legacy_interop(self):
+        cases = [
+            (self.access(['shared']), self.access(['shared/file']), False),
+            (self.access(['shared/file']), self.access(['shared/file']), False),
+            (self.access(['shared']), self.access(writes=['shared/file']), True),
+            (self.access(writes=['shared/file']), self.access(['shared']), True),
+            (self.access(writes=['shared']), self.access(writes=['shared/file']), True),
+            ({'writes': [str(self.project / 'shared')]}, self.access(['shared/file']), True),
+            (self.access(['shared/file']), {'writes': [str(self.project / 'shared')]}, True),
+        ]
+        for i, (left, right, conflict) in enumerate(cases):
+            with self.subTest(case=i):
+                ledger = dg.Ledger(self.root / ('matrix-' + str(i)), self.project, 'coordinator_example')
+                ledger.reserve('first', 'a', plan(self.project, **left), self.limits)
+                if conflict:
+                    with self.assertRaisesRegex(dg.LimitReached, 'write_scope_owned'):
+                        ledger.reserve('unrelated', 'b', plan(self.project, **right), self.limits)
+                    self.assertEqual(len(ledger.read()['operations']), 1)
+                else:
+                    ledger.reserve('unrelated', 'b', plan(self.project, **right), self.limits)
+                    self.assertEqual(len(ledger.read()['operations']), 2)
+
+    def test_exact_replay_scope_mode_and_unknown_custody(self):
+        p = plan(self.project, **self.access(['shared']))
+        with patch.object(dg, 'invoke', side_effect=OSError('Synthetic unknown')) as invoke:
+            first = dg.launch(self.ledger, 'r', 'a', p, 'task', self.limits, '/unused')
+            before = self.ledger.path.read_bytes()
+            replay = dg.launch(dg.Ledger(self.directory, self.project, 'coordinator_example'),
+                               'r', 'a', p, 'task', self.limits, '/unused')
+            self.assertEqual((first['state'], replay['replay']), ('unknown', True))
+            self.assertEqual(self.ledger.path.read_bytes(), before)
+            for changed in (plan(self.project, writes=p['reads']), plan(self.project, **self.access(['elsewhere'])),
+                            plan(self.project, **self.access(writes=['shared']))):
+                with self.assertRaisesRegex(ValueError, 'operation_binding_conflict'):
+                    dg.launch(self.ledger, 'r', 'a', changed, 'task', self.limits, '/unused')
+            invoke.assert_called_once()
+        with self.assertRaisesRegex(dg.LimitReached, 'write_scope_owned'):
+            self.ledger.reserve('other', 'b', plan(self.project, writes=p['reads']), self.limits)
+
+    def test_shared_quota_dependencies_and_strictest_cap(self):
+        p = plan(self.project, **self.access(['shared']))
+        limits = dict(max_active_workers=1, max_dispatches_per_request=1)
+        with patch.object(dg, 'invoke', return_value=(receipt(), 0)):
+            dg.launch(self.ledger, 'r', 'op_1', p, 'task', limits, '/unused')
+        with self.assertRaisesRegex(dg.LimitReached, 'max_active'):
+            self.ledger.reserve('other', 'b', p, self.limits)
+        self.release(outcome='failed')
+        with self.assertRaisesRegex(dg.LimitReached, 'max_dispatches'):
+            self.ledger.reserve('r', 'next', p, limits)
+        with self.assertRaisesRegex(dg.LimitReached, 'dependency_not_successfully_released'):
+            self.ledger.reserve('other', 'dep', dict(p, depends_on=['op_1']), self.limits)
+
+    def test_drift_keeps_existing_custody_but_refuses_new_submission(self):
+        target = self.project / 'shared'; target.mkdir()
+        p = plan(self.project, **self.access(['shared/file']))
+        with patch.object(dg, 'invoke', side_effect=OSError('Synthetic unknown')) as invoke:
+            dg.launch(self.ledger, 'r', 'a', p, 'task', self.limits, '/unused')
+            original = self.ledger.path.read_bytes()
+            target.rmdir(); target.symlink_to(self.root)
+            self.assertTrue(dg.launch(self.ledger, 'r', 'a', p, 'task', self.limits, '/unused')['replay'])
+            self.assertEqual(self.ledger.path.read_bytes(), original)
+            with self.assertRaisesRegex(ValueError, 'invalid_access_scope'):
+                dg.launch(self.ledger, 'r', 'b', p, 'task', self.limits, '/unused')
+            invoke.assert_called_once()
+        # A loop is refused with a generic error, without the private path.
+        loop = self.project / 'loop'; loop.symlink_to(loop)
+        with self.assertRaisesRegex(ValueError, '^invalid_access_scope$'):
+            dg.normalize_access(self.project, self.access(['loop']))
+
+    def test_shared_read_does_not_skip_brief_or_before_invoke_checks(self):
+        brief = {'context': dict(project=str(self.project), consumer='coordinator_example',
+                                 request_id='r', operation_id='a', role='backend', actor_id='actor')}
+        p = plan(self.project, **self.access(['shared']), dispatch_brief=brief, spec_digest=dg.digest('prepared'),
+                 usage_collection=dict(role='backend', actor_id='actor', task_title='Synthetic'))
+        before = unittest.mock.Mock()
+        with patch('dispatch_brief.revalidate') as check, patch.object(dg, 'invoke', return_value=(receipt(), 0)) as invoke:
+            dg.launch(self.ledger, 'r', 'a', p, 'prepared', self.limits, '/unused', before_invoke=before)
+            self.assertEqual(check.call_count, 2); before.assert_called_once(); invoke.assert_called_once()
+
+    def test_api_malformed_contract_never_reserves(self):
+        bad = [dict(reads=[]), dict(access_mode=None, reads=[]), dict(access_mode='shared-read-v2', reads=[]),
+               dict(access_mode=dg.SHARED_READ), self.access(['../outside']),
+               dict(access_mode=dg.SHARED_READ, reads='shared'), dict(access_mode=dg.SHARED_READ, reads=[None]),
+               dict(access_mode=dg.SHARED_READ, reads=['x'] * 129),
+               dict(access_mode=dg.SHARED_READ, reads=['']), dict(access_mode=dg.SHARED_READ, reads=['bad\0scope']),
+               dict(access_mode=dg.SHARED_READ, reads=['relative']),
+               dict(self.access(['shared']), action='followup'),
+               dict(self.access(['shared']), development_profile={})]
+        with patch.object(dg, 'invoke') as invoke:
+            for value in bad:
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    dg.launch(self.ledger, 'r', 'a', plan(self.project, **value), 'task', self.limits, '/unused')
+            invoke.assert_not_called()
+        self.assertFalse(self.ledger.path.exists())
+
+    def test_finite_separate_process_admission_and_all_children_reaped(self):
+        cases = [([self.access(['shared/file']), self.access(['shared/file'])], 2, 4, 2),
+                 ([self.access(['shared']), self.access(['shared/file'])], 2, 4, 2),
+                 ([self.access(['shared']), self.access(writes=['shared/file'])], 2, 4, 1),
+                 ([self.access(writes=['shared']), self.access(writes=['shared/file'])], 2, 4, 1),
+                 ([self.access(['shared'])] * 3, 2, 4, 2),
+                 ([self.access(['shared'])] * 3, 3, 2, 2)]
+        ctx = multiprocessing.get_context('fork')
+        for number, (accesses, cap, budget, expected) in enumerate(cases):
+            with self.subTest(case=number):
+                ledger = dg.Ledger(self.root / ('race-' + str(number)), self.project, 'coordinator_example')
+                # Provision the synthetic namespace before concurrent first use.
+                with ledger.lock(): ledger.write(ledger.read())
+                gate, output = ctx.Event(), ctx.Queue()
+                processes = [ctx.Process(target=shared_admission_race, args=(str(ledger.path.parent),
+                    str(self.project), i, access, dict(max_active_workers=cap, max_dispatches_per_request=budget),
+                    gate, output)) for i, access in enumerate(accesses)]
+                try:
+                    for child in processes: child.start()
+                    gate.set()
+                    for child in processes:
+                        child.join(10)
+                        self.assertEqual(child.exitcode, 0)
+                    results = [output.get(timeout=2) for _ in processes]
+                    self.assertEqual(sum(r == 'reserved' for r, _ in results), expected, results)
+                    self.assertEqual(sum(calls for _, calls in results), expected, results)
+                    self.assertEqual(len(ledger.read()['operations']), expected)
+                finally:
+                    for child in processes:
+                        if child.is_alive(): child.terminate()
+                        if child.pid is not None: child.join(5)
+                    output.close(); output.join_thread()
+                self.assertTrue(all(not child.is_alive() for child in processes))
+
+    def test_cli_normalization_and_private_malformed_arguments(self):
+        spec = self.root / 'spec.txt'; spec.write_text('Synthetic only')
+        base = ['--project', str(self.project), '--directory', str(self.directory), 'start',
+                '--request-id', 'r', '--operation-id', 'a', '--spec-file', str(spec),
+                '--max-active-workers', '2', '--max-dispatches-per-request', '4']
+        with patch.dict(os.environ, ORCA_AGENT_SESSION_ID='coordinator_example'):
+            with patch.object(dg, 'invoke', return_value=(receipt(), 0)):
+                with redirect_stderr(io.StringIO()), unittest.mock.patch('sys.stdout', new=io.StringIO()):
+                    code = dg.main(base + ['--access-mode', dg.SHARED_READ, '--reads', 'shared/./file', '--reads', 'shared/file'])
+            self.assertEqual(code, 0)
+            self.assertEqual(self.ledger.read()['operations']['a']['plan']['reads'], [str(self.project / 'shared/file')])
+        for suffix in (['--reads', '/PRIVATE_SENTINEL', '--unknown', 'PRIVATE_SENTINEL'],
+                       ['--access-mode', 'PRIVATE_SENTINEL'], ['--reads'],
+                       ['--access-mode', dg.SHARED_READ, '--max-active-workers', 'PRIVATE_SENTINEL']):
+            run = subprocess.run([sys.executable, '-B', dg.__file__, *base, *suffix], capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 2)
+            self.assertEqual(run.stderr, 'Delegation stopped: access_invalid_arguments\n')
+            self.assertNotIn('PRIVATE_SENTINEL', run.stdout + run.stderr)
+        for suffix in (['--reads', 'shared'], ['--access-mode', dg.SHARED_READ, '--access-mode', dg.SHARED_READ],
+                       ['--access-mode', dg.SHARED_READ, '--reads', '/PRIVATE_SENTINEL'],
+                       ['--access-mode', dg.SHARED_READ, '--reads', 'bad\nPRIVATE_SENTINEL']):
+            with patch.dict(os.environ, ORCA_AGENT_SESSION_ID='coordinator_example'), patch.object(dg, 'invoke') as invoke:
+                stderr = io.StringIO()
+                with redirect_stderr(stderr): code = dg.main(base + suffix)
+                self.assertEqual(code, 2); self.assertNotIn('PRIVATE_SENTINEL', stderr.getvalue()); invoke.assert_not_called()
+
+
+class FilesystemAliasGuardTests(unittest.TestCase):
+    setUp = GuardTests.setUp
+    access = SharedReadGuardTests.access
+
+    def aliases(self):
+        (self.project / 'Contract.md').write_text('synthetic')
+        (self.project / 'Café.md').write_text('synthetic')
+        os.link(self.project / 'Contract.md', self.project / 'linked.md')
+        return [('case', 'Contract.md', 'contract.md'), ('unicode', 'Café.md', 'Cafe\u0301.md'),
+                ('hardlink', 'Contract.md', 'linked.md')]
+
+    def test_alias_write_matrix_and_mixed_orders_preserve_original_bytes(self):
+        for kind, left, right in self.aliases():
+            for order in ('read-write', 'write-read', 'write-write', 'legacy-first', 'legacy-second'):
+                with self.subTest(kind=kind, order=order):
+                    ledger = dg.Ledger(self.root / (kind + order), self.project, 'coordinator_example')
+                    a = self.access([left]) if order in ('read-write', 'legacy-second') else self.access(writes=[left])
+                    b = self.access([right]) if order in ('write-read', 'legacy-first') else self.access(writes=[right])
+                    if order == 'legacy-first': a = {'writes': a['writes']}
+                    if order == 'legacy-second': b = {'writes': b['writes']}
+                    with patch.object(dg, 'invoke', return_value=(receipt(), 0)) as invoke:
+                        dg.launch(ledger, 'first', 'one', plan(self.project, **a), 'Synthetic', self.limits, '/unused')
+                        before = ledger.path.read_bytes()
+                        with self.assertRaisesRegex(dg.LimitReached, 'write_scope_owned'):
+                            dg.launch(ledger, 'unrelated', 'two', plan(self.project, **b), 'Synthetic', self.limits, '/unused')
+                        self.assertEqual(ledger.path.read_bytes(), before)
+                        invoke.assert_called_once()
+                    self.assertEqual(ledger.read()['operations']['one']['plan'], plan(self.project, **a))
+
+    def test_alias_readers_disjoint_writes_and_exact_replay_remain_supported(self):
+        self.aliases(); (self.project / 'disjoint.txt').write_text('independent')
+        self.limits['max_active_workers'] = 3
+        first = plan(self.project, **self.access(['Contract.md']))
+        with patch.object(dg, 'invoke', side_effect=[(receipt(i), 0) for i in range(3)]) as invoke:
+            dg.launch(self.ledger, 'r', 'one', first, 'Synthetic', self.limits, '/unused')
+            dg.launch(self.ledger, 'r', 'two', plan(self.project, **self.access(['linked.md'])), 'Synthetic', self.limits, '/unused')
+            dg.launch(self.ledger, 'r', 'three', plan(self.project, **self.access(writes=['disjoint.txt'])), 'Synthetic', self.limits, '/unused')
+            before = self.ledger.path.read_bytes()
+            self.assertTrue(dg.launch(self.ledger, 'r', 'one', first, 'Synthetic', self.limits, '/unused')['replay'])
+            with self.assertRaisesRegex(ValueError, 'operation_binding_conflict'):
+                dg.launch(self.ledger, 'r', 'one', plan(self.project, **self.access(['linked.md'])), 'Synthetic', self.limits, '/unused')
+            self.assertEqual(invoke.call_count, 3); self.assertEqual(self.ledger.path.read_bytes(), before)
+
+    def test_parent_prefix_missing_leaf_and_conservative_tree_aliases(self):
+        (self.project / 'Shared').mkdir(); (self.project / 'Café').mkdir()
+        (self.project / 'Shared' / 'inside').write_text('synthetic')
+        (self.project / 'Other').mkdir()
+        os.link(self.project / 'Shared' / 'inside', self.project / 'Other' / 'outside')
+        for left, right in [('Shared', 'shared/new/leaf'), ('Café', 'Cafe\u0301/missing'),
+                            ('Shared/New/Leaf', 'shared/new/leaf'), ('Shared', 'Other'),
+                            ('Shared', 'Other/outside')]:
+            with self.subTest(left=left, right=right):
+                self.assertTrue(dg.access_conflict(self.access([left]), self.access(writes=[right])))
+                self.assertTrue(dg.access_conflict(self.access(writes=[left]), self.access([right])))
+                self.assertFalse(dg.access_conflict(self.access([left]), self.access([right])))
+        # Distinct missing leaves and stable single-link files remain disjoint.
+        self.assertFalse(dg.access_conflict(self.access(['Shared/new/one']), self.access(writes=['Shared/new/two'])))
+        (self.project / 'ordinary').write_text('unlinked')
+        with patch.object(os, 'scandir', side_effect=AssertionError('recursive scan forbidden')):
+            self.assertTrue(dg.access_conflict(self.access(['Shared']), self.access(writes=['ordinary'])))
+            self.assertFalse(dg.access_conflict(self.access(['Shared/inside']), self.access(writes=['ordinary'])))
+        with patch.object(Path, 'lstat') as observe:
+            with self.assertRaisesRegex(ValueError, 'unsupported_access_scope_depth'):
+                dg.scope_identity('/' + '/'.join(['x'] * dg.MAX_ACCESS_DEPTH))
+            observe.assert_not_called()
+
+    def test_actual_cli_aliases_in_both_mixed_mode_orders(self):
+        spec = self.root / 'spec.txt'; spec.write_text('Synthetic CLI only')
+        (self.project / 'Shared').mkdir(); (self.project / 'CaféFolder').mkdir()
+        cases = self.aliases() + [('parent-prefix', 'Shared', 'shared/new/leaf'),
+                                 ('missing-case', 'Shared/New/Leaf', 'shared/new/leaf'),
+                                 ('unicode-parent', 'CaféFolder', 'Cafe\u0301Folder/new/leaf')]
+        for kind, left, right in cases:
+            for legacy_first in (False, True):
+                with self.subTest(kind=kind, legacy_first=legacy_first):
+                    directory = self.root / ('cli-' + kind + str(legacy_first))
+                    calls = [(left, legacy_first), (right, not legacy_first)]
+                    for index, (name, legacy) in enumerate(calls):
+                        argv = [sys.executable, '-B', dg.__file__, '--project', str(self.project), '--directory', str(directory),
+                                '--orca-cli', '/usr/bin/false', 'start', '--request-id', 'r' + str(index),
+                                '--operation-id', 'op' + str(index), '--max-active-workers', '2',
+                                '--max-dispatches-per-request', '4', '--spec-file', str(spec)]
+                        argv += ['--writes' if legacy else '--reads', name]
+                        if not legacy: argv += ['--access-mode', dg.SHARED_READ]
+                        run = subprocess.run(argv, capture_output=True, text=True, timeout=10,
+                                             env=dict(os.environ, ORCA_AGENT_SESSION_ID='coordinator_example'))
+                        ledger = dg.Ledger(directory, self.project, 'coordinator_example')
+                        if index == 0:
+                            self.assertEqual(run.returncode, 2, run.stderr)
+                            self.assertEqual(ledger.read()['operations']['op0']['state'], 'unknown')
+                            before = ledger.path.read_bytes()
+                        else:
+                            self.assertEqual(run.returncode, 3, run.stderr + run.stdout)
+                            self.assertIn('write_scope_owned', run.stderr)
+                            self.assertEqual(ledger.path.read_bytes(), before)
+
+    def test_legacy_only_alias_behavior_and_replay_do_not_observe_or_rewrite(self):
+        self.aliases()
+        p = plan(self.project, writes=[str(self.project / 'Contract.md')])
+        q = plan(self.project, writes=[str(self.project / 'contract.md')])
+        with patch.object(Path, 'lstat', side_effect=AssertionError('legacy access must stay lexical')):
+            self.assertFalse(dg.access_conflict(p, q))
+        self.ledger.reserve('r', 'one', p, self.limits)
+        self.ledger.reserve('r', 'two', q, self.limits)
+        before = self.ledger.path.read_bytes()
+        self.assertFalse(self.ledger.reserve('r', 'one', p, self.limits)[1])
+        self.assertEqual(self.ledger.path.read_bytes(), before)
+
+    def test_unverifiable_and_special_scopes_fail_privately(self):
+        with patch.object(Path, 'lstat', side_effect=PermissionError('PRIVATE_SENTINEL')):
+            with self.assertRaisesRegex(ValueError, '^unverifiable_access_filesystem$'):
+                dg.scope_identity(str(self.project / 'file'))
+        os.mkfifo(self.project / 'pipe', 0o600)
+        with patch.object(dg, 'invoke') as invoke:
+            with self.assertRaisesRegex(ValueError, 'unsupported_access_filesystem'):
+                dg.launch(self.ledger, 'r', 'one', plan(self.project, **self.access(['pipe'])),
+                          'Synthetic', self.limits, '/unused')
+            invoke.assert_not_called()
+        self.assertFalse(self.ledger.path.exists())
+
+    def test_not_started_retry_rechecks_aliases_without_losing_custody(self):
+        for name in ('first', 'second'): (self.project / name).write_text('synthetic')
+        reader = plan(self.project, **self.access(['first']))
+        writer = plan(self.project, **self.access(writes=['second']))
+        denial = {'ok': False, 'error': {'code': 'runtime_access_denied'}}
+        with patch.object(dg, 'invoke', side_effect=[(denial, 1), (receipt(), 0)]) as invoke:
+            self.assertEqual(dg.launch(self.ledger, 'r', 'one', reader, 'Synthetic', self.limits, '/unused')['state'], 'not_started')
+            dg.launch(self.ledger, 'r', 'two', writer, 'Synthetic', self.limits, '/unused')
+            (self.project / 'second').unlink(); os.link(self.project / 'first', self.project / 'second')
+            before = self.ledger.path.read_bytes()
+            with self.assertRaisesRegex(dg.LimitReached, 'write_scope_owned'):
+                dg.launch(self.ledger, 'r', 'one', reader, 'Synthetic', self.limits, '/unused')
+            self.assertEqual(self.ledger.path.read_bytes(), before); self.assertEqual(invoke.call_count, 2)
+
+    def test_finite_alias_process_race_with_fake_native_and_reaped_children(self):
+        self.aliases(); ctx = multiprocessing.get_context('fork')
+        for writes, expected in ((True, 1), (False, 2)):
+            ledger = dg.Ledger(self.root / ('race-' + str(writes)), self.project, 'coordinator_example')
+            with ledger.lock(): ledger.write(ledger.read())
+            gate, output = ctx.Event(), ctx.Queue()
+            accesses = [self.access(['Contract.md']), self.access(writes=['linked.md']) if writes else self.access(['linked.md'])]
+            children = [ctx.Process(target=shared_admission_race, args=(str(ledger.path.parent), str(self.project),
+                        i, access, self.limits, gate, output)) for i, access in enumerate(accesses)]
+            try:
+                for child in children: child.start()
+                gate.set()
+                for child in children:
+                    child.join(10); self.assertEqual(child.exitcode, 0)
+                results = [output.get(timeout=2) for _ in children]
+                self.assertEqual(sum(r == 'reserved' for r, _ in results), expected, results)
+                self.assertEqual(sum(c for _, c in results), expected, results)
+                self.assertEqual(len(ledger.read()['operations']), expected)
+            finally:
+                for child in children:
+                    if child.is_alive(): child.terminate()
+                    if child.pid is not None: child.join(5)
+                output.close(); output.join_thread()
+            self.assertTrue(all(not child.is_alive() for child in children))
 
 
 if __name__=='__main__':unittest.main()

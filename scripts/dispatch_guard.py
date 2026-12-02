@@ -5,8 +5,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
+import unicodedata
 
 from harness_policy import load as load_policy
 from lifecycle_io import digest, exited, locked, now, orca, private_file, read_json, save
@@ -14,6 +16,115 @@ from native_record import identifier, unique_object, reject_constant
 from startup import executable_for
 
 ACTIVE = {'launching', 'unknown', 'not_started', 'bound'}
+SHARED_READ = 'shared-read-v1'
+MAX_ACCESS_SCOPES = 128
+MAX_ACCESS_DEPTH = 128
+
+
+def access_scopes(plan):
+    """Interpret only an explicit versioned contract; legacy writes stay exclusive."""
+    if 'access_mode' not in plan and 'reads' not in plan:
+        return [], plan['writes']
+    if plan.get('access_mode') != SHARED_READ or 'reads' not in plan:
+        raise ValueError('explicit_shared_read_contract_required')
+    for key in ('reads', 'writes'):
+        items = plan.get(key)
+        if (not isinstance(items, list) or len(items) > MAX_ACCESS_SCOPES or
+                any(not isinstance(p, str) or not p.strip() or len(p) > 4096 or
+                    any(ord(c) < 32 or ord(c) == 127 for c in p) for p in items)):
+            raise ValueError('bounded_access_scope_list_required')
+    return plan['reads'], plan['writes']
+
+
+def normalize_access(project, plan, *, check_files=True):
+    """Normalize new declarations using guard containment, without migrating legacy."""
+    reads, writes = access_scopes(plan)
+    if 'access_mode' not in plan: return {'writes': writes}
+    result = {'access_mode': SHARED_READ}
+    for key, items in (('reads', reads), ('writes', writes)):
+        paths = []
+        for name in items:
+            path = project / name
+            if '..' in path.parts:
+                raise ValueError('access_scope_outside_project')
+            if check_files:
+                try:
+                    scope_identity(str(path))
+                    path = path.resolve()
+                except (OSError, RuntimeError):
+                    raise ValueError('invalid_access_scope') from None
+            if not path.is_relative_to(project):
+                raise ValueError('access_scope_outside_project')
+            paths.append(str(path))
+        result[key] = sorted(set(paths))
+    return result
+
+
+def scope_identity(name):
+    """Observe one scope and bounded ancestors, never enumerate their children.
+
+    Inode anchors recognize existing aliases; folded suffixes conservatively
+    compare missing leaves on case/Unicode-insensitive filesystems too. Nothing
+    is persisted or substituted into the caller's declared plan.
+    """
+    path = Path(name)
+    if not path.is_absolute() or len(path.parts) > MAX_ACCESS_DEPTH or '..' in path.parts:
+        raise ValueError('unsupported_access_scope_depth_or_path')
+    anchors, suffix, kind = {}, (), 'missing'
+    for index, current in enumerate((path, *path.parents)):
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            info = None
+        except OSError:
+            raise ValueError('unverifiable_access_filesystem') from None
+        if info is not None:
+            if stat.S_ISLNK(info.st_mode): raise ValueError('invalid_access_scope')
+            if (not (stat.S_ISDIR(info.st_mode) or (index == 0 and stat.S_ISREG(info.st_mode))) or
+                    info.st_ino <= 0 or info.st_nlink < 1):
+                raise ValueError('unsupported_access_filesystem')
+            if index == 0:
+                kind = 'directory' if stat.S_ISDIR(info.st_mode) else 'file'
+            anchors.setdefault((info.st_dev, info.st_ino), []).append(suffix)
+        suffix = (unicodedata.normalize('NFD', current.name.casefold()),) + suffix
+    if not anchors: raise ValueError('unverifiable_access_filesystem')
+    return dict(anchors=anchors, kind=kind)
+
+
+def identity_overlap(a, b):
+    for anchor in a['anchors'].keys() & b['anchors'].keys():
+        for left in a['anchors'][anchor]:
+            for right in b['anchors'][anchor]:
+                if left[:len(right)] == right or right[:len(left)] == left:
+                    return True
+    # A directory may hide hardlinks or mount aliases, even to a single-link
+    # file on another device. Without scanning children we cannot prove a
+    # write comparison involving a directory disjoint. Read/read never calls us;
+    # callers can declare explicit files for more precise mixed concurrency.
+    return a['kind'] == 'directory' or b['kind'] == 'directory'
+
+
+def access_conflict(a, b):
+    """One prefix rule for Batch width/readiness and locked guard admission."""
+    ar, aw = access_scopes(a); br, bw = access_scopes(b)
+    shared = a.get('access_mode') == SHARED_READ or b.get('access_mode') == SHARED_READ
+    if shared:
+        # Bound legacy scopes too when comparing with the new mode; do not alter
+        # their records or the legacy-only lexical behavior.
+        for reads, writes in ((ar, aw), (br, bw)):
+            access_scopes(dict(access_mode=SHARED_READ, reads=reads, writes=writes))
+    observed = {}
+    def identity(name):
+        if name not in observed: observed[name] = scope_identity(name)
+        return observed[name]
+    for left, right in ((aw, bw + br), (ar, bw)):
+        for x in left:
+            for y in right:
+                if Path(x).is_relative_to(Path(y)) or Path(y).is_relative_to(Path(x)):
+                    return True
+                if shared and identity_overlap(identity(x), identity(y)):
+                    return True
+    return False
 
 
 class LimitReached(ValueError):
@@ -110,6 +221,19 @@ class Ledger:
             if known and known != limits:
                 raise ValueError('request_limits_changed_replan_explicitly')
             old = data['operations'].get(operation_id)
+            access = normalize_access(self.project, plan, check_files=False)
+            if any(plan.get(k) != v for k, v in access.items()):
+                raise ValueError('canonical_access_scopes_required')
+            if 'access_mode' in plan:
+                if (plan.get('action') != 'start' or plan.get('worktree') != 'current' or
+                        plan.get('project') != str(self.project) or
+                        plan.get('development_profile') is not None or plan.get('routing_choice') is not None):
+                    raise ValueError('shared_read_unsupported_combination')
+                # Existing reservations retain custody after path drift. Only a
+                # genuinely new submission or proven not-started retry rechecks IO.
+                if old is None or (old['state'] == 'not_started' and not old.get('stop_request')):
+                    if normalize_access(self.project, plan) != access:
+                        raise ValueError('access_scope_changed_before_launch')
             if plan.get('development_profile') is not None:
                 from development_profiles import guard_admission
                 guard_admission(self, request_id, operation_id, plan, limits, data['operations'],
@@ -124,6 +248,11 @@ class Ledger:
                         old['state'] = 'unknown'
                         self.write(data)
                         return old, False
+                    for key, current in data['operations'].items():
+                        if (key != operation_id and current['state'] in ACTIVE and
+                                (plan.get('access_mode') == SHARED_READ or current['plan'].get('access_mode') == SHARED_READ) and
+                                access_conflict(plan, current['plan'])):
+                            raise LimitReached('write_scope_owned_by_active_worker')
                     old['state'] = 'launching'
                     old['updated_at'] = now()
                     self.write(data)
@@ -143,8 +272,7 @@ class Ledger:
                 if not dep or dep['state'] != 'released' or dep.get('outcome') != 'succeeded':
                     raise LimitReached('dependency_not_successfully_released')
             for current in active:
-                if any(Path(a).is_relative_to(Path(b)) or Path(b).is_relative_to(Path(a))
-                       for a in plan['writes'] for b in current['plan']['writes']):
+                if access_conflict(plan, current['plan']):
                     raise LimitReached('write_scope_owned_by_active_worker')
             if plan['action'] in ('followup', 'retry'):
                 previous = data['operations'].get(plan['previous'])
@@ -370,16 +498,26 @@ def make_plan(args, ledger):
         with Path(args.spec_file).open('rb') as stream: raw = stream.read(65537)
         if not raw.strip() or len(raw) > 65536: raise ValueError('spec_must_be_nonempty_at_most_64KiB')
         text = raw.decode('utf-8')
-    writes = []
-    for name in args.writes:
-        p = (project / name).resolve()
-        if not p.is_relative_to(project): raise ValueError('write_scope_outside_project')
-        writes.append(str(p))
+    mode = getattr(args, 'access_mode', None)
+    reads = getattr(args, 'reads', None)
+    if mode is not None or reads is not None:
+        if mode != [SHARED_READ]: raise ValueError('explicit_shared_read_contract_required')
+        if (args.command != 'start' or args.worktree != 'current' or
+                getattr(args, 'development_state', None) or getattr(args, 'routing_choice_file', None)):
+            raise ValueError('shared_read_unsupported_combination')
+        access = normalize_access(project, dict(access_mode=SHARED_READ, reads=reads or [], writes=args.writes))
+    else:
+        writes = []
+        for name in args.writes:
+            p = (project / name).resolve()
+            if not p.is_relative_to(project): raise ValueError('write_scope_outside_project')
+            writes.append(str(p))
+        access = dict(writes=sorted(set(writes)))
     if args.effort and not args.model: raise ValueError('effort_requires_explicit_model')
     if args.worktree in ('new-child','new-top-level'):
         raise ValueError('guard_requires_existing_worktree')
     plan = dict(action=args.command, project=str(project), worktree=args.worktree, agent=args.agent,
-                model=args.model, effort=args.effort, spec_digest=digest(text), writes=sorted(set(writes)),
+                model=args.model, effort=args.effort, spec_digest=digest(text), **access,
                 depends_on=sorted(set(args.depends_on)), previous=None, subject=args.subject)
     usage_fields = tuple(getattr(args, key, None) for key in ('usage_role','usage_actor_id','usage_task_title'))
     if any(value is not None for value in usage_fields):
@@ -425,6 +563,8 @@ class Parser(argparse.ArgumentParser):
     def error(self, message):
         if getattr(self, 'brief_errors', False):
             self.exit(2, 'Delegation stopped: brief_invalid_arguments\n')
+        if getattr(self, 'access_errors', False):
+            self.exit(2, 'Delegation stopped: access_invalid_arguments\n')
         super().error(message)
 
 
@@ -435,6 +575,8 @@ def main(argv=None):
     # Ambiguous prefixes must also fail privately; bare -- keeps legacy behavior.
     p.brief_errors = any(len(option) > 2 and '--dispatch-brief'.startswith(option)
                          for option in (a.partition('=')[0] for a in argv))
+    p.access_errors = any(len(option) > 2 and any(flag.startswith(option) for flag in ('--access-mode', '--reads'))
+                          for option in (a.partition('=')[0] for a in argv))
     p.add_argument('--project',type=Path,required=True)
     p.add_argument('--directory',type=Path,required=True)
     p.add_argument('--config')
@@ -466,12 +608,15 @@ def main(argv=None):
         q.add_argument('--routing-proposal-version',type=int)
         q.add_argument('--subject',default='Follow-up assignment')
         q.add_argument('--writes',action='append',default=[])
+        q.add_argument('--access-mode', action='append', choices=[SHARED_READ])
+        q.add_argument('--reads', action='append')
         q.add_argument('--depends-on',action='append',default=[])
     q=sub.add_parser('refresh');q.add_argument('--operation-id',required=True)
     q=sub.add_parser('stop');q.add_argument('--operation-id',required=True)
     sub.add_parser('status')
     for parser in sub.choices.values():
         parser.brief_errors = p.brief_errors
+        parser.access_errors = p.access_errors
     args=p.parse_args(argv)
     try:
         coordinator=os.environ.get('ORCA_AGENT_SESSION_ID')

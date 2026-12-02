@@ -60,6 +60,7 @@ class ParallelTests(unittest.TestCase):
         p = dict(action='start', project=str(self.project), worktree='current', agent='codex', model=None, effort=None,
                  spec_digest='synthetic', writes=g['writes'], depends_on=g['depends_on'], previous=None, subject='Synthetic',
                  usage_collection=dict(actor_id=g['usage_actor_id'], role=g['usage_role'], task_title='Synthetic assignment'))
+        p.update({k: g[k] for k in ('access_mode', 'reads') if k in g})
         receipt = dict(ok=True, result=dict(taskId='task-' + str(self.serial), dispatchId='dispatch-' + str(self.serial), runId='run-example'))
         with patch.object(dg, 'invoke', return_value=(receipt, 0)) as invoke:
             op = dg.launch(ledger, g['request_id'], operation, p, 'Synthetic assignment',
@@ -790,6 +791,306 @@ except (ValueError,OSError) as error:
         self.assertEqual(self.batch.reserve(unit_id='b')['launch_permission'],'none')
         cancel=self.batch.cancel()
         self.assertEqual(cancel['b']['phase'],'cancel_pending');self.assertEqual(cancel['b']['native'],native)
+
+
+class SharedReadBatchTests(unittest.TestCase):
+    write_policy = ParallelTests.write_policy
+    enter = ParallelTests.enter
+    launch = ParallelTests.launch
+    submit = ParallelTests.submit
+    finish = ParallelTests.finish
+    release = ParallelTests.release
+    foreign_reservation = ParallelTests.foreign_reservation
+
+    def setUp(self):
+        ParallelTests.setUp(self)
+        self.args['plan']['version'] = 2
+        (self.project / 'common.md').write_text('Stable shared input')
+        for unit in self.units: unit['reads'] = ['common.md']
+
+    def test_shared_input_full_lifecycle_request_owned_completion_and_bytes(self):
+        ParallelTests.test_independent_two_cap_two_through_entry_guard_and_aggregate_report(self)
+        original = {p: p.read_bytes() for p in (self.batch.path, *self.batch.path.parent.glob('unit-*.json'))
+                    if '.report.' not in p.name}
+        ledger = self.batch.ledger(self.batch._read())
+        operations_before = ledger.path.read_bytes()
+        report = self.batch.report()
+        self.assertTrue(report['workflow_complete'])
+        self.assertEqual(ledger.path.read_bytes(), operations_before)
+        self.assertEqual({p: p.read_bytes() for p in original}, original)
+        self.foreign_reservation(writes=[str(self.project / 'foreign.py')])
+        report = self.batch.report()
+        self.assertTrue(report['workflow_complete'])
+        self.assertEqual((report['occupied_count'], report['request_occupied_count']), (1, 0))
+
+    def test_v1_selection_and_guard_bytes_stay_conservative(self):
+        self.args['plan']['version'] = 1
+        self.assertEqual(self.enter()['max_active_workers'], 1)
+        grant = self.batch.reserve(unit_id='a')
+        self.assertNotIn('reads', grant['guard']); self.assertNotIn('access_mode', grant['guard'])
+        self.assertIn(str(self.project / 'common.md'), grant['guard']['writes'])
+        running = self.submit('a', grant)
+        ledger = self.batch.ledger(self.batch._read())
+        old = ledger.path.read_bytes()
+        self.batch.next(); self.batch.reserve(unit_id='a')
+        self.assertEqual(ledger.path.read_bytes(), old)
+        # A changed version cannot reinterpret a recorded request or replay key.
+        self.args['plan']['version'] = 2
+        with self.assertRaisesRegex(ValueError, 'accepted_batch_scope_changed'):
+            self.batch.enter(**self.args, choice=self.choice, guard_directory=str(self.root / 'guard'))
+        self.assertEqual(self.batch.next()['units']['a']['native'], running['native'])
+
+    def test_prefix_read_width_ready_and_exclusive_resource_matrix(self):
+        for left, right, left_write, right_write, resource, expected in (
+                ('shared', 'shared/child', False, False, False, 2),
+                ('shared', 'shared/child', True, False, False, 1),
+                ('shared/child', 'shared', False, True, False, 1),
+                ('shared', 'shared/child', True, True, False, 1),
+                ('shared', 'shared/child', False, False, True, 1)):
+            with self.subTest(left_write=left_write, right_write=right_write, resource=resource):
+                units = copy.deepcopy(self.units)
+                units[0]['writes' if left_write else 'reads'].append(left)
+                units[1]['writes' if right_write else 'reads'].append(right)
+                if resource: units[0]['resources'] = units[1]['resources'] = ['exclusive-db']
+                result = self.batch.propose(**dict(self.args, plan=dict(self.args['plan'], units=units)))
+                self.assertEqual(result['selection']['dependency_width'], expected)
+                self.assertEqual(len(result['ready']), expected)
+        self.units[0]['reads'].append('shared'); self.units[1]['reads'].append('shared/child')
+        self.enter(); first = self.batch.reserve(unit_id='a')
+        # Not-yet-submitted intent reserves its writes and permits the other reader.
+        self.assertEqual(self.batch.next()['ready'], ['b'])
+        a = self.submit('a', first); b = self.launch('b')
+        self.assertEqual(self.batch.next()['occupied_count'], 2)
+        # Reviewer still waits for its own developer and exact guard release.
+        self.finish('a', a, release=False)
+        with self.assertRaisesRegex(ValueError, 'unit_not_ready'): self.batch.reserve(unit_id='a')
+        self.release(a['native']['guard_operation_id'])
+        self.assertEqual(self.batch.reserve(unit_id='a')['role'], 'reviewer')
+        self.assertEqual(self.batch.next()['units']['b']['native'], b['native'])
+
+    def test_unrelated_shared_read_and_legacy_write_scheduling(self):
+        self.enter(); ledger = self.batch.ledger(self.batch._read())
+        p = dict(action='start', project=str(self.project), worktree='current', depends_on=[], writes=[],
+                 access_mode=dg.SHARED_READ, reads=[str(self.project / 'common.md')])
+        ledger.reserve('foreign', 'reader', p, dict(max_active_workers=2, max_dispatches_per_request=6))
+        self.assertEqual(self.batch.next()['ready'], ['a'])
+        self.release('reader')
+        self.foreign_reservation(writes=[str(self.project / 'common.md')])
+        self.assertEqual(self.batch.next()['ready'], [])
+        self.release('foreign-op')
+        # Shared exclusive resources use the same lock names as legacy scopes.
+        resource = str(self.project / '.development-resources' / dg.digest('exclusive-db'))
+        left = dp.unit_access(self.project, dict(self.units[0], resources=['exclusive-db']), 2)
+        self.assertTrue(dg.access_conflict(left, {'writes': [resource]}))
+        ledger.reserve('foreign-resource', 'resource', dict(p, reads=[], writes=[resource]),
+                       dict(max_active_workers=2, max_dispatches_per_request=6))
+        with self.assertRaisesRegex(dg.LimitReached, 'write_scope_owned'):
+            ledger.reserve('another', 'resource2', dict(p, **left), dict(max_active_workers=2, max_dispatches_per_request=6))
+
+    def test_exact_attached_access_and_report_drift_preserve_custody(self):
+        self.enter(); running = self.launch('a')
+        m = self.batch._read(); ledger = self.batch.ledger(m)
+        op = running['native']['guard_operation_id']; original = ledger.read()
+        for changes in ({'reads': []}, {'writes': []}, {'access_mode': 'unknown'}, {'reads': 'bad'}):
+            with self.subTest(changes=changes):
+                data = copy.deepcopy(original); data['operations'][op]['plan'].update(changes); ledger.write(data)
+                with self.assertRaisesRegex(ValueError, 'batch_guard_scope_or_dependency_mismatch'):
+                    self.batch.controller(m, self.units[0])._guard(running['native'], 'developer')
+                view = self.batch.report()
+                self.assertFalse(view['workflow_complete']); self.assertEqual(view['request_occupied_count'], 1)
+                self.assertEqual(view['units']['a']['native'], running['native'])
+                self.assertEqual(self.batch.reserve(unit_id='a')['launch_permission'], 'none')
+        ledger.write(original)
+        self.assertEqual(self.batch.cancel()['a']['native'], running['native'])
+
+    def test_v2_reuses_original_r1_r2_race_and_gate_regressions(self):
+        # Reuse exact existing assertions with v2, rather than replace their proof.
+        names = ('test_recovered_public_entry_cannot_replace_original_ac_files_or_role_plan',
+                 'test_all_frozen_admission_fields_checked_before_new_permission',
+                 'test_separate_process_predecessor_ac_files_recovery_at_admission_refused',
+                 'test_separate_process_predecessor_native_observation_at_admission_refused',
+                 'test_all_admission_locks_held_through_guard_construction_and_save',
+                 'test_required_dependency_ids_reach_real_guard_cli_and_missing_release_blocks',
+                 'test_completed_request_stays_complete_while_unrelated_request_is_active',
+                 'test_failed_release_blocks_dependency_and_final_completion',
+                 'test_review_budget_is_aggregate_including_corrections',
+                 'test_restart_uncertainty_keeps_reservation_and_never_reissues_permission',
+                 'test_cancel_keeps_custody_after_product_scope_becomes_symlink',
+                 'test_plan_v3_frontend_and_visual_requirements_survive_batch')
+        for name in names:
+            with self.subTest(regression=name):
+                case = ParallelTests(name)
+                try:
+                    case.setUp(); case.args['plan']['version'] = 2
+                    getattr(case, name)()
+                finally: case.doCleanups()
+
+    def cli(self, command, payload=None):
+        args = ['--project', str(self.project), '--request-id', 'request-example',
+                '--coordinator', 'coordinator-example', '--coordinator-actor', 'example/coordinator',
+                '--state', str(self.batch.path)]
+        if payload is not None:
+            source = self.root / 'cli.json'; source.write_text(json.dumps(payload)); args += ['--input', str(source)]
+        run = subprocess.run([sys.executable, '-B', dp.__file__, command, *args], capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return json.loads(run.stdout)
+
+    def test_cli_propose_enter_reserve_guard_attach_and_restart(self):
+        proposed = self.cli('propose', self.args)
+        self.assertEqual(proposed['selection']['plan']['version'], 2)
+        payload = dict(self.args, choice=self.choice, guard_directory=str(self.root / 'guard'),
+                       policy_acceptance=dict(ref='explicit', project=str(self.project),
+                           sha256=dw.policy_snapshot(self.project)['sha256'], limits=self.policy),
+                       concurrency_acceptance=dict(ref='explicit', selection_sha256=proposed['selection_sha256']))
+        self.assertEqual(self.cli('enter', payload)['ready'], ['a', 'b'])
+        spec = self.root / 'spec.txt'; spec.write_text('Synthetic CLI assignment')
+        for index, uid in enumerate(('a', 'b')):
+            grant = self.cli('reserve', dict(unit_id=uid)); g = grant['guard']
+            self.assertEqual(g['access_mode'], dg.SHARED_READ)
+            self.assertEqual(g['reads'], [str(self.project / 'common.md')])
+            args = ['--project', g['project'], '--directory', g['directory'], '--orca-cli', '/never-executed', 'start',
+                    '--request-id', g['request_id'], '--operation-id', g['operation_id'], '--spec-file', str(spec),
+                    '--max-active-workers', str(g['max_active_workers']), '--max-dispatches-per-request', str(g['max_dispatches_per_request']),
+                    '--access-mode', g['access_mode'], '--usage-role', g['usage_role'],
+                    '--usage-actor-id', g['usage_actor_id'], '--usage-task-title', 'Synthetic assignment']
+            for key in ('reads', 'writes', 'depends_on'):
+                for value in g[key]: args += ['--' + key.replace('_', '-'), value]
+            receipt = dict(ok=True, result=dict(taskId='cli-task-' + uid, dispatchId='cli-dispatch-' + uid, runId='cli-run'))
+            with patch.dict(os.environ, ORCA_AGENT_SESSION_ID='coordinator-example'), patch.object(dg, 'invoke', return_value=(receipt, 0)) as invoke:
+                with redirect_stdout(io.StringIO()): self.assertEqual(dg.main(args), 0)
+                invoke.assert_called_once()
+                with redirect_stdout(io.StringIO()): self.assertEqual(dg.main(args), 0)
+                invoke.assert_called_once()
+            native = dict(client='orca', handle='cli-' + uid, provider='example', provider_session_id='cli-' + uid,
+                task_id=receipt['result']['taskId'], dispatch_id=receipt['result']['dispatchId'], guard_directory=g['directory'],
+                guard_operation_id=g['operation_id'], usage_actor_id=g['usage_actor_id'])
+            self.assertEqual(self.cli('attach', dict(unit_id=uid, stage_id=grant['stage_id'], execution=native))['phase'], 'running')
+            self.assertEqual(self.cli('reserve', dict(unit_id=uid))['launch_permission'], 'none')
+        self.assertEqual(self.cli('next')['occupied_count'], 2)
+        self.assertFalse(self.cli('report')['workflow_complete'])
+
+    def test_v2_malformed_scope_and_version_reject_before_manifest(self):
+        for change in ({'version': True}, {'version': 3}, {'access_mode': dg.SHARED_READ}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.batch.propose(**dict(self.args, plan=dict(self.args['plan'], **change)))
+        for scopes in (None, 'common.md', ['../outside'], ['.hidden'], [False], ['common.md'] * 2):
+            units = copy.deepcopy(self.units); units[0]['reads'] = scopes
+            with self.subTest(scopes=scopes), self.assertRaises(ValueError):
+                self.batch.propose(**dict(self.args, plan=dict(self.args['plan'], units=units)))
+        (self.project / 'link').symlink_to(self.root)
+        units = copy.deepcopy(self.units); units[0]['reads'] = ['link']
+        with self.assertRaises(ValueError): self.batch.propose(**dict(self.args, plan=dict(self.args['plan'], units=units)))
+        with self.assertRaisesRegex(ValueError, 'profiles_batch_unsupported'):
+            self.batch.propose(**dict(self.args, execution_profiles={}))
+        self.assertFalse(self.batch.path.exists())
+
+    def test_single_unit_scope_validation_does_not_depend_on_pair_comparison(self):
+        for path in ('bad\nname', 'bad\x7fname'):
+            unit = dict(self.units[0], reads=[path])
+            p = dict(version=2, acceptance={'ACa': 'First behavior'}, units=[unit])
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'bounded_access_scope_list_required'):
+                self.batch.propose(**dict(self.args, plan=p))
+        self.assertFalse(self.batch.path.exists())
+
+
+class FilesystemAliasBatchTests(unittest.TestCase):
+    setUp = SharedReadBatchTests.setUp
+    write_policy = ParallelTests.write_policy
+    enter = ParallelTests.enter
+    launch = ParallelTests.launch
+    submit = ParallelTests.submit
+    finish = ParallelTests.finish
+    release = ParallelTests.release
+
+    def test_alias_width_ready_and_guard_block_before_second_native(self):
+        for kind, left, right in [('case', 'Contract.md', 'contract.md'),
+                                  ('unicode', 'Café.md', 'Cafe\u0301.md'),
+                                  ('hardlink', 'Contract.md', 'linked.md')]:
+            with self.subTest(kind=kind):
+                case = SharedReadBatchTests()
+                try:
+                    case.setUp(); (case.project / left).write_text('synthetic')
+                    if kind == 'hardlink': os.link(case.project / left, case.project / right)
+                    case.units[0]['reads'] = [left]; case.units[1]['writes'].append(right)
+                    proposed = case.batch.propose(**case.args)
+                    self.assertEqual(proposed['selection']['dependency_width'], 1)
+                    self.assertEqual(proposed['ready'], ['a'])
+                    self.assertEqual(case.cli('propose', case.args)['selection']['dependency_width'], 1)
+                    self.assertEqual(case.enter()['ready'], ['a'])
+                    running = case.launch('a')
+                    with patch.object(dg, 'invoke') as invoke, self.assertRaisesRegex(ValueError, 'unit_not_ready'):
+                        case.batch.reserve(unit_id='b')
+                    invoke.assert_not_called()
+                    self.assertEqual(case.batch.next()['request_occupied_count'], 1)
+                    case.finish('a', running); case.finish('a', case.launch('a'))
+                    self.assertIn('b', case.batch.next()['ready'])
+                finally: case.doCleanups()
+
+    def test_alias_readers_and_disjoint_writes_still_both_running(self):
+        (self.project / 'Contract.md').write_text('synthetic')
+        os.link(self.project / 'Contract.md', self.project / 'linked.md')
+        self.units[0]['reads'] = ['Contract.md']; self.units[1]['reads'] = ['linked.md']
+        self.assertEqual(self.enter()['ready'], ['a', 'b'])
+        a = self.launch('a'); b = self.launch('b')
+        view = self.batch.next()
+        self.assertEqual((view['occupied_count'], view['contract_errors']), (2, {}))
+        self.assertEqual([view['units'][u]['phase'] for u in ('a', 'b')], ['running', 'running'])
+        self.finish('a', a); self.finish('b', b)
+        self.finish('a', self.launch('a')); self.finish('b', self.launch('b'))
+        self.assertTrue(self.batch.report()['workflow_complete'])
+
+    def test_directory_alias_and_missing_suffix_use_same_proposed_rule(self):
+        (self.project / 'Shared').mkdir()
+        for left, right in [('Shared', 'shared/missing'), ('Shared/New/file', 'shared/new/FILE')]:
+            with self.subTest(left=left, right=right):
+                units = copy.deepcopy(self.units)
+                units[0]['reads'] = [left]; units[1]['writes'].append(right)
+                proposal = self.batch.propose(**dict(self.args, plan=dict(self.args['plan'], units=units)))
+                self.assertEqual(proposal['selection']['dependency_width'], 1)
+                self.assertTrue(dg.access_conflict(dp.unit_access(self.project, units[0], 2), dp.unit_access(self.project, units[1], 2)))
+
+    def test_prefixed_legacy_alias_blocks_ready_without_losing_unknown_intent(self):
+        (self.project / 'Shared').mkdir()
+        self.units[0]['reads'] = ['Shared/new/leaf']
+        self.enter(); grant = self.batch.reserve(unit_id='a')
+        ledger = self.batch.ledger(self.batch._read())
+        # The foreign scope appears between Batch intent and final guard launch.
+        foreign = dict(action='start', writes=[str(self.project / 'shared')], depends_on=[])
+        ledger.reserve('foreign', 'foreign', foreign, dict(max_active_workers=2, max_dispatches_per_request=4))
+        before = ledger.path.read_bytes()
+        with patch.object(dg, 'invoke') as invoke, self.assertRaisesRegex(dg.LimitReached, 'write_scope_owned'):
+            self.submit('a', grant)
+        invoke.assert_not_called(); self.assertEqual(ledger.path.read_bytes(), before)
+        view = self.batch.next()
+        self.assertEqual(view['request_occupied_count'], 1)
+        self.assertEqual(self.batch.reserve(unit_id='a')['launch_permission'], 'none')
+        with patch.object(dg, 'scope_identity', side_effect=ValueError('unverifiable_access_filesystem')):
+            uncertain = self.batch.next()
+        self.assertEqual(uncertain['ready'], [])
+        self.assertEqual(uncertain['request_occupied_count'], 1)
+        self.assertTrue(uncertain['contract_errors'])
+        self.assertIsNotNone(self.batch.cancel()['a']['launch_intent'])
+
+    def test_attached_unsafe_old_aliases_and_fs_uncertainty_keep_custody(self):
+        (self.project / 'Contract.md').write_text('synthetic')
+        os.link(self.project / 'Contract.md', self.project / 'linked.md')
+        self.units[0]['reads'] = ['Contract.md']
+        self.units[1]['writes'].append('linked.md')
+        # Create a synthetic pre-fix selection, not a production bypass.
+        with patch.object(dp, 'access_conflict', return_value=False):
+            self.enter(); a_grant = self.batch.reserve(unit_id='a'); b_grant = self.batch.reserve(unit_id='b')
+        a = self.submit('a', a_grant)
+        with patch.object(dg, 'access_conflict', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'batch_guard_active_access_conflict'):
+                self.submit('b', b_grant)
+        view = self.batch.report()
+        self.assertFalse(view['workflow_complete']); self.assertEqual(view['request_occupied_count'], 2)
+        self.assertEqual(view['units']['a']['native'], a['native'])
+        self.assertEqual(len(view['request_operations']), 2)
+        (self.project / 'Contract.md').unlink(); (self.project / 'Contract.md').symlink_to(self.project / 'linked.md')
+        view = self.batch.next()
+        self.assertEqual(view['request_occupied_count'], 2); self.assertEqual(view['ready'], [])
+        self.assertEqual(self.batch.cancel()['a']['native'], a['native'])
 
 
 if __name__ == '__main__': unittest.main()
