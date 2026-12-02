@@ -65,7 +65,7 @@ class Entry:
             os.close(directory)
 
     def _request(self, kind, acceptance, files, review_required, plan=None, execution_profiles=None,
-                 verification_only=None):
+                 verification_only=None, technical_design=None):
         dw.direct_request(kind, False, None)
         if type(review_required) is not bool:
             raise ValueError('boolean_required')
@@ -75,6 +75,11 @@ class Entry:
             dw.text(k); dw.text(v)
         request = dict(kind=kind, acceptance=acceptance, files=dw.paths(self.c.project, files),
                        review_required=review_required)
+        if technical_design is not None:
+            from development_design import validate_selection
+            if plan is not None or execution_profiles is not None or verification_only is not None:
+                raise ValueError('technical_design_unsupported_combination')
+            request['technical_design'] = copy.deepcopy(validate_selection(technical_design, acceptance))
         if verification_only is not None:
             from development_review import validate_link
             if kind != 'development' or not review_required or plan is not None or execution_profiles is not None:
@@ -105,9 +110,11 @@ class Entry:
         return candidate['value']['enabled']
 
     def enter(self, *, kind, choice, native, acceptance, files, review_required=True,
-              policy_acceptance=None, plan=None, execution_profiles=None, verification_only=None):
+              policy_acceptance=None, plan=None, execution_profiles=None, verification_only=None, technical_design=None):
         self._choice(choice)
         available = native_check(native, self.c.binding['coordinator'])
+        if technical_design is not None:
+            self._request(kind, acceptance, files, review_required, plan, execution_profiles, verification_only, technical_design)
         if verification_only is not None:
             return self._enter_review(kind=kind, choice=choice, native=native, acceptance=acceptance,
                 files=files, review_required=review_required, policy_acceptance=policy_acceptance,
@@ -115,7 +122,7 @@ class Entry:
         # Small/conversation requests can stay stateless and avoid policy/role reads.
         if kind in ('conversation', 'small_change') and not self.path.exists():
             return dw.decision(self.c.project, kind, direct=choice['mode'] == 'direct', native_available=available)
-        request = self._request(kind, acceptance, files, review_required, plan, execution_profiles)
+        request = self._request(kind, acceptance, files, review_required, plan, execution_profiles, technical_design=technical_design)
         if execution_profiles is not None and choice['mode'] == 'workflow':
             from development_profiles import availability
             status = availability(execution_profiles)
@@ -159,6 +166,8 @@ class Entry:
             if self.c.path.exists():
                 with locked(self.c.path.with_suffix('.lock'), self.c.project):
                     s = self.c._read()
+                    if s.get('technical_design') != request.get('technical_design'):
+                        raise ValueError('technical_design_entry_controller_mismatch')
                     if s.get('plan') != request.get('plan'):
                         raise ValueError('entry_controller_plan_mismatch')
                     if s.get('execution_profiles', {}).get('selection') != request.get('execution_profiles'):
@@ -177,6 +186,7 @@ class Entry:
                                 expected_policy={k: copy.deepcopy(policy_acceptance[k]) for k in ('sha256', 'limits')},
                                 execution_profiles=request.get('execution_profiles'),
                                 profile_entry=str(self.path.absolute()) if execution_profiles is not None else None,
+                                **({'technical_design': technical_design} if technical_design is not None else {}),
                                 **({'plan': plan} if plan is not None else {}))
 
     def _enter_review(self, *, kind, choice, native, acceptance, files, review_required,
@@ -258,6 +268,8 @@ class Entry:
                 return self._report_save(output)
             with locked(self.c.path.with_suffix('.lock'), self.c.project):
                 s = self.c._read()
+                if j and s.get('technical_design') != j['request'].get('technical_design'):
+                    raise ValueError('technical_design_entry_controller_mismatch')
                 if j and (s['acceptance'] != j['request']['acceptance'] or s['files'] != j['request']['files']):
                     raise ValueError('entry_controller_scope_mismatch')
                 if j and (j['policy_acceptance'] is None or
@@ -274,6 +286,8 @@ class Entry:
                     return self._report_save(self.c.review_report(output, s))
                 if s['version'] == 3:
                     return self._report_plan(output, s, j)
+                if 'technical_design' in s:
+                    return self._report_save(self.c.technical_report(output, s, j))
                 stages = s['stages']
                 developers = set()
                 valid = True

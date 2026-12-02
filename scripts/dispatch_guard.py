@@ -221,6 +221,13 @@ class Ledger:
             if known and known != limits:
                 raise ValueError('request_limits_changed_replan_explicitly')
             old = data['operations'].get(operation_id)
+            if any(o['request_id'] == request_id and o['plan'].get('technical_launch') is not None
+                   for o in data['operations'].values()) and plan.get('technical_launch') is None:
+                raise ValueError('technical_design_launch_binding_required')
+            if 'technical_launch' in plan:
+                from development_design import guard_validate
+                guard_validate(self,request_id,operation_id,plan,limits,
+                               fresh=old is None or old['state'] == 'not_started',data=data)
             access = normalize_access(self.project, plan, check_files=False)
             if any(plan.get(k) != v for k, v in access.items()):
                 raise ValueError('canonical_access_scopes_required')
@@ -480,7 +487,12 @@ def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_inv
             before_invoke()
         if brief is not None:
             revalidate(brief, text)
-        receipt, code = invoke(cli, plan, text)
+        if 'technical_launch' in plan:
+            from development_design import guard_invoke
+            with guard_invoke(ledger,request_id,operation_id,plan,limits):
+                receipt, code = invoke(cli, plan, text)
+        else:
+            receipt, code = invoke(cli, plan, text)
     except (OSError, subprocess.TimeoutExpired):
         receipt, code = {'error': {'code': 'transport_outcome_unknown'}}, None
     return dict(ledger.capture(operation_id, receipt, code), replay=False)
@@ -540,6 +552,15 @@ def make_plan(args, ledger):
         state = read_json(private_file(development_state, project))
         c = Controller(project, args.request_id, ledger.coordinator, development_state, state['binding']['coordinator_actor'])
         state = c._read()
+        if 'technical_design' in state:
+            if (brief_path is not None or args.command != 'start' or args.worktree != 'current' or args.agent != 'codex' or
+                    args.model is not None or args.effort is not None or getattr(args,'routing_choice_file',None)):
+                raise ValueError('technical_design_guard_unsupported_combination')
+            stage = next((x for x in state['stages'] if x['id'] == development_stage), None)
+            if stage is None or stage.get('technical_launch') is None:
+                raise ValueError('technical_design_launch_reservation_required')
+            plan['technical_launch'] = stage['technical_launch']
+            return plan, text
         reservation = state.get('execution_profiles', {}).get('reservations', {}).get(development_stage)
         if reservation is None:
             raise ValueError('frozen_development_profile_reservation_required')
@@ -565,12 +586,16 @@ class Parser(argparse.ArgumentParser):
             self.exit(2, 'Delegation stopped: brief_invalid_arguments\n')
         if getattr(self, 'access_errors', False):
             self.exit(2, 'Delegation stopped: access_invalid_arguments\n')
+        if getattr(self, 'development_errors', False):
+            self.exit(2, 'Delegation stopped: development_invalid_arguments\n')
         super().error(message)
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     p=Parser(description=__doc__)
+    p.development_errors = any(len(option)>2 and any(flag.startswith(option) for flag in ('--development-state','--development-stage-id'))
+                               for option in (a.partition('=')[0] for a in argv))
     # Argparse accepts unique long-option prefixes, including --prefix=value.
     # Ambiguous prefixes must also fail privately; bare -- keeps legacy behavior.
     p.brief_errors = any(len(option) > 2 and '--dispatch-brief'.startswith(option)
@@ -617,10 +642,30 @@ def main(argv=None):
     for parser in sub.choices.values():
         parser.brief_errors = p.brief_errors
         parser.access_errors = p.access_errors
+        parser.development_errors = p.development_errors
     args=p.parse_args(argv)
     try:
+        if p.development_errors:
+            if not getattr(args,'development_state',None) or not getattr(args,'development_stage_id',None):
+                raise ValueError('development_control_declaration_required')
         coordinator=os.environ.get('ORCA_AGENT_SESSION_ID')
         if not coordinator:raise ValueError('orca_coordinator_session_required')
+        if p.development_errors:
+            # Control declarations are read-only preflighted before creating a
+            # ledger directory, reading specs, or consulting launch policy.
+            control=Path(args.development_state)
+            control_state=read_json(control)
+            if isinstance(control_state,dict) and 'technical_design' in control_state:
+                if not control.is_absolute() or str(control)!=str(control.resolve(strict=True)):
+                    raise ValueError('development_canonical_control_path_required')
+                if (args.command!='start' or args.worktree!='current' or args.agent!='codex' or args.model is not None or
+                        args.effort is not None or args.dispatch_brief or args.access_mode or args.reads or args.routing_choice_file):
+                    raise ValueError('technical_design_guard_unsupported_combination')
+                from development_workflow import Controller
+                c=Controller(args.project,args.request_id,coordinator,control,control_state['binding']['coordinator_actor'])
+                control_state=c._read()
+                if not any(x['id']==args.development_stage_id and x.get('technical_launch') is not None for x in control_state['stages']):
+                    raise ValueError('technical_design_launch_reservation_required')
         ledger=Ledger(args.directory,args.project,coordinator)
         cli=args.orca_cli or executable_for('orca',os.environ)
         if args.command=='replan':
@@ -659,6 +704,12 @@ def main(argv=None):
     except LimitReached as error:
         print('Delegation deferred: '+str(error),file=sys.stderr);return 3
     except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired) as error:
+        if p.development_errors:
+            import re
+            code=str(error)
+            if not isinstance(error,ValueError) or not re.fullmatch('[a-z][a-z0-9_]{0,127}',code):
+                code='development_invalid_or_unavailable_input'
+            print('Delegation stopped: '+code,file=sys.stderr);return 2
         print('Delegation stopped: '+(str(error) if isinstance(error,ValueError) else type(error).__name__),file=sys.stderr);return 2
 
 

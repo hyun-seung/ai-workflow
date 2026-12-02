@@ -743,4 +743,18 @@ class FilesystemAliasGuardTests(unittest.TestCase):
             self.assertTrue(all(not child.is_alive() for child in children))
 
 
+class DevelopmentControlParserTests(unittest.TestCase):
+    def test_development_declarations_are_private_before_ledger_creation(self):
+        import io
+        from contextlib import redirect_stderr
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)/'must-not-be-created'
+            command=['--project','/PRIVATE_PROJECT','--directory',str(directory),'start',
+                     '--request-id','fixture','--operation-id','fixture','--spec-file','/PRIVATE_SPEC',
+                     '--development-state','/PRIVATE_CONTROL']
+            stderr=io.StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(dg.main(command),2)
+            self.assertNotIn('PRIVATE',stderr.getvalue());self.assertFalse(directory.exists())
+
 if __name__=='__main__':unittest.main()

@@ -78,3 +78,5 @@ PNG 캡처 근거는 완료 보고 전 호출자가 [명시적 사전 검사](..
 - 개선 가설·비교 방법: <작은 변경과 동일한 품질 기준>
 
 개선 제안은 별도 작업의 후보이며, 현재 업무를 벗어난 수정이나 추가 모델 호출을 자동으로 승인하지 않는다.
+
+선택적 technical_design 결과: <정확한 reviewed version/artifact/source/requirements/readiness digest와 author/reviewer execution refs, AC별 pass/fail/unverified, blocking/advisory 및 질문 owner/해결 상태. 이전 blocking 지적 재확인, 자체 tests·독립 기능 검토·UI/device·lifecycle/usage와 각각 구분. stale/누락과 미검증을 완료로 쓰지 않는다.>

@@ -192,7 +192,8 @@ class LegacyController:
         if not isinstance(s, dict) or s.get('version') != VERSION:
             raise ValueError('unsupported_workflow_schema_preserve_original_no_migration')
         exact(s, 'version binding policy policy_source acceptance files phase round stages receipts integrity' +
-              (' execution_profiles' if 'execution_profiles' in s else ''))
+              (' execution_profiles' if 'execution_profiles' in s else '') +
+              (' technical_design' if 'technical_design' in s else ''))
         if type(s['version']) is not int or s['version'] != VERSION or s['binding'] != self.binding:
             raise ValueError('workflow_binding_mismatch')
         if s['integrity'] != digest({k: v for k, v in s.items() if k != 'integrity'}):
@@ -215,10 +216,12 @@ class LegacyController:
         paths(self.project, s['files'], check_files=False)
         ids = set()
         for i, stage in enumerate(s['stages']):
-            exact(stage, 'id role attempt intent native snapshot result')
+            exact(stage, 'id role attempt intent native snapshot result' +
+                  (' technical_launch' if 'technical_design' in s and 'technical_launch' in stage else ''))
             if (stage['id'] in ids or not re.fullmatch('[a-f0-9]{32}', stage['id']) or
                     type(stage['attempt']) is not int or stage['attempt'] != i + 1 or
-                    stage['role'] != ('developer' if i % 2 == 0 else 'reviewer')):
+                    (stage['role'] not in ('design_author', 'design_reviewer', 'developer', 'reviewer') if 'technical_design' in s else
+                     stage['role'] != ('developer' if i % 2 == 0 else 'reviewer'))):
                 raise ValueError('invalid_stage_schema')
             ids.add(stage['id'])
             if stage['intent'] is not None:
@@ -234,7 +237,8 @@ class LegacyController:
             if stage['snapshot'] is not None and not re.fullmatch('[a-f0-9]{64}', stage['snapshot']):
                 raise ValueError('invalid_snapshot_schema')
             if stage['result'] is not None:
-                exact(stage['result'], 'outcome self_test snapshot acceptance findings')
+                exact(stage['result'], 'outcome self_test snapshot acceptance findings' +
+                      (' design' if 'technical_design' in s else ''))
         for key, receipt in s['receipts'].items():
             exact(receipt, 'id binding stage_id native observer source_tool terminal result')
             native(receipt['native'])
@@ -263,7 +267,12 @@ class LegacyController:
         s['phase'] = 'ready'
 
     def begin(self, *, kind, direct, native_available, acceptance, files, expected_policy=None,
-              execution_profiles=None, profile_entry=None):
+              execution_profiles=None, profile_entry=None, technical_design=None):
+        from development_design import validate_selection
+        if technical_design is not None:
+            technical_design = copy.deepcopy(validate_selection(technical_design, acceptance))
+            if execution_profiles is not None or type(self).__name__ != 'Controller':
+                raise ValueError('technical_design_unsupported_combination')
         if direct_request(kind, direct, native_available):
             return {'decision': 'direct'}
         if (not isinstance(acceptance, dict) or not 1 <= len(acceptance) <= 64):
@@ -293,6 +302,8 @@ class LegacyController:
                 s = self._read()
                 if (s['acceptance'], s['files']) != (acceptance, files):
                     raise ValueError('begin_conflict')
+                if s.get('technical_design') != technical_design:
+                    raise ValueError('technical_design_frozen_selection_conflict')
                 if expected_policy is not None and (s['policy'] != expected_policy['limits'] or
                         s['policy_source']['sha256'] != expected_policy['sha256']):
                     raise ValueError('accepted_policy_changed_before_admission')
@@ -311,15 +322,19 @@ class LegacyController:
                          policy_source=dict(path=str(self.project / POLICY), version=POLICY_VERSION,
                                             sha256=actual['sha256']), acceptance=acceptance,
                          files=files, phase='ready', round=0, stages=[], receipts={}, integrity=None)
+                if technical_design is not None:
+                    if actual['value']['max_dispatches'] < (4 if technical_design['mode'] == 'required' else 2):
+                        raise ValueError('technical_design_dispatch_budget_insufficient')
+                    s['technical_design'] = technical_design
             from development_profiles import admit
             pending = admit(self, s, execution_profiles, profile_entry, new=new)
             if pending is not None: return pending
             if new:
-                self._stage(s, 'developer')
+                self._stage(s, 'design_author' if technical_design and technical_design['mode'] == 'required' else 'developer')
                 self._save(s)
             return self._view(s)
 
-    def reserve(self, stage_id, intent, *, profile_launch=None):
+    def reserve(self, stage_id, intent, *, profile_launch=None, design_entry=None):
         intent = copy.deepcopy(validate_intent(intent))
         with locked(self.path.with_suffix('.lock'), self.project):
             s = self._read(); stage = s['stages'][-1]
@@ -351,6 +366,10 @@ class LegacyController:
                     raise ValueError('preexisting_operation_cannot_be_retroactively_reserved')
                 if hasattr(self, '_reserve_guard'):
                     self._reserve_guard(s, stage, intent, data)
+                if 'technical_design' in s:
+                    stage['technical_launch'] = self._td_launch_binding(s, stage, intent, design_entry)
+                elif design_entry is not None:
+                    raise ValueError('technical_design_unsupported_combination')
                 if stage['role'] == 'reviewer' and snapshot(self.project, s['files']) != stage['snapshot']:
                     raise ValueError('code_changed_before_review')
                 from development_profiles import reserve as reserve_profile
@@ -375,7 +394,7 @@ class LegacyController:
             if (op.get('state') not in ('bound', 'released') or op.get('request_id') != self.binding['request_id'] or
                     op.get('dispatch_id') != n['dispatch_id'] or op.get('task_id') != n['task_id'] or
                     plan.get('project') != str(self.project) or usage.get('actor_id') != n['usage_actor_id'] or
-                    usage.get('role') != ({'developer': 'backend', 'reviewer': 'verifier', 'frontend': 'frontend', 'backend': 'backend', 'pre_design': 'designer', 'visual_review': 'designer'}[role]) or
+                    usage.get('role') != ({'design_author': 'architect', 'design_reviewer': 'verifier', 'developer': 'backend', 'reviewer': 'verifier', 'frontend': 'frontend', 'backend': 'backend', 'pre_design': 'designer', 'visual_review': 'designer'}[role]) or
                     not usage.get('task_title') or limits.get('max_active_workers') != self._guard_concurrency() or
                     limits.get('max_dispatches_per_request') != self._read()['policy']['max_dispatches']):
                 raise ValueError('orca_registered_guard_usage_binding_required')
@@ -541,10 +560,13 @@ class LegacyController:
 from development_plan import PlanMixin
 from development_profiles import ProfileMixin
 from development_review import ReviewMixin
+from development_design import DesignMixin
 
 
-class Controller(ReviewMixin, ProfileMixin, PlanMixin, LegacyController):
+class Controller(DesignMixin, ReviewMixin, ProfileMixin, PlanMixin, LegacyController):
     def correct_evidence(self, **kwargs):
+        if 'technical_design' in self._read():
+            raise ValueError('technical_design_unsupported_combination')
         from development_evidence_correction import correct
         return correct(self, **kwargs)
 

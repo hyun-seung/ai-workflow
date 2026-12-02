@@ -74,3 +74,5 @@ worker는 필요한 지침·추가 증거를 참조 경로에서 읽고 미접�
 준비와 native 실행/종료/usage 증거를 구분하며 옵션 생략은 기존 경로다.>
 
 동일한 `task_id`로 `status`, `summary`, `artifacts`, 완료 기준별 `checks`, `remaining`, `usage`를 반환한다. `status`는 `completed / partial / blocked`, `checks`는 `pass / fail / unverified`를 사용한다. 모든 완료 기준이 통과한 경우에만 `completed`로 보고한다. `blocked`이면 `blocker`에 원인·시도한 내용·필요한 조치와 담당자를 적는다. 미측정 사용량은 `unavailable`로 표시한다. 중요한 결정이나 다른 역할의 작업이 필요하면 해당 내용만 추가한다. 함께 전달된 결과 양식이 있으면 그 형식을 따른다.
+
+선택적 technical_design: <[v1 계약](../runtime/development-workflow.md#명시-기술-설계-계약-v1)의 risk reason/triggers/user_control, 원래 AC/source, readiness method/role/prepared_input, 정확한 artifact version/hash 및 design author/reviewer native refs/findings. UI 시안과 별도이며 unsupported 조합은 admission 전에 거절한다.>

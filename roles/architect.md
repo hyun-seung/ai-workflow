@@ -23,3 +23,5 @@
 ## 전문 스킬 적용
 
 [이 역할의 적용 스킬](../.agents/skills/ai-role-architect/SKILL.md)을 필요한 작업에 사용한다. [역할별 연결 기준](../skills/README.md)에 따라 스택·변경 범위에 맞는 원본만 읽고 실제 사용·수정·검증과 다음 역할에 전달할 내용을 결과에 남긴다. 설치 자체를 검토 완료로 간주하지 않는다.
+
+명시 [기술 설계 v1](../runtime/development-workflow.md#명시-기술-설계-계약-v1)의 design_author는 원래 AC/current source와 구현·검증 계약을 작은 version/hash artifact로 고정한다. 관련 API·권한·무결성·동시성·실패/복구·운영 경계, 대안의 근거와 구현 질문을 남긴다. 관측 방법·책임 역할·준비 입력을 각 AC와 연결하며 blocking 사업 결정과 조율 가능한 기술 선택을 구분한다. 자기 설계 작성은 독립 설계 검토를 대체하지 않는다.

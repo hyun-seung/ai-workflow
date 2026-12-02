@@ -57,3 +57,5 @@
 ## 전문 스킬 적용
 
 [이 역할의 적용 스킬](../.agents/skills/ai-role-verifier/SKILL.md)을 필요한 작업에 사용한다. [역할별 연결 기준](../skills/README.md)에 따라 스택·변경 범위에 맞는 원본만 읽고 실제 사용·수정·검증과 다음 역할에 전달할 내용을 결과에 남긴다. 설치 자체를 검토 완료로 간주하지 않는다.
+
+명시 [기술 설계 v1](../runtime/development-workflow.md#명시-기술-설계-계약-v1)의 design_reviewer는 원래 AC/current code/artifact에서 전제·누락·범위·관련 위험 경계를 독립 확인한다. 각 판정은 근거 있는 pass/fail/unverified, finding은 blocking/advisory로 구분하고 관련 없는 차원·취향 결함은 만들지 않는다. 요구된 관측에 필요한 fixture/record 누락을 실행 전에 식별한다. 설계 검토와 최종 기능·자체 테스트·UI/device·lifecycle/usage는 별도로 보고하고 이전 blocking 지적은 명시 재확인한다.
