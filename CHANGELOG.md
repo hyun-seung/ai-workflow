@@ -4,6 +4,13 @@
 
 No additional release notes yet.
 
+## 0.3.0 — explicit local experience recall; no tagged release
+
+- Added optional read-only `recall` API/CLI for a bounded list of pinned experience records. Exact domain/task-type/claim matching, fresh assessment against explicitly allowed summaries, stable ordering and omission counts keep retrieval small and auditable.
+- Negative, inconclusive, confounded and incomplete records remain visible. Stored eligibility flags are not trusted, and candidates require current-context review; there is no automatic history search, adoption or execution.
+- Verified 26 focused methods, 54 independent cases and nine independent synthetic CLI calls. An existing inconclusive record was actually retrieved without changing its evidence, configuration, ledger or database rows; initial fixture failures remain preserved.
+- Confirmed both native closures, collected Stop usage, unchanged-row SQLite replay and exact policy restoration. Actual time/token savings and complete coordinator/approval usage remain unverified.
+
 ## 0.2.0 — review-only worker followup selection drafts; no tagged release
 
 - Optional `build_worker` / `--worker` generates a review-only followup selection from one explicitly pinned source and registered operation. It derives assignment/message hashes without importing usage or authorizing native actions; existing coordinator and collection routes remain separate.

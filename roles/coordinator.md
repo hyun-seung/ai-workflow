@@ -4,7 +4,7 @@
 
 ## 입력과 책임
 
-- 반복 개선을 명시적으로 평가할 때만 [로컬 경험 평가·불변 기록](../runtime/workflow-experience.md)을 선택한다. 기존 결과·비교 근거를 재사용하고 실패·무효·미확인을 보존한다. 선언 효과·근거 완전성·후보 자격을 구분하며 자동 회수·채택·추가 실행을 허용하지 않는다. 작은 일상 작업에는 요구하지 않는다.
+- 반복 개선을 명시적으로 평가할 때만 [로컬 경험 평가·불변 기록·회상](../runtime/workflow-experience.md)을 선택한다. 선택적 recall은 지정한 기록 해시와 명시 허용 요약만 재평가하고 정확한 domain/task_type/claim으로 찾는다. 실패·무효·미확인과 생략 수를 함께 검토하고 현재 요구사항·소스/revision·범위/profile·조건을 비교한다. 선언 효과·근거 완전성·후보 자격을 구분하며 자동 검색·채택·추가 실행을 허용하지 않는다. 작은 일상 작업에는 요구하지 않는다.
 
 - 선택적 [dispatch brief](../runtime/work-brief.md#선택적-dispatch-brief-v1)는 기존 guard의 신규 local/current Codex start에만 적용한다. 필요한 core/역할/스킬을 정확히 선택하고 실제 읽은 refresh 관측만 ack한다. 명시 usage identity와 private JSON hash/pointer를 고정하며, 부모의 선언을 worker의 읽기·완료 증거로 쓰지 않는다. 예약 후 변경/실패는 기존 custody·Stop/종료 확인 절차로 처리하고 native 제출을 반복하지 않는다.
 

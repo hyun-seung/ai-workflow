@@ -189,7 +189,103 @@ class Parser(argparse.ArgumentParser):
         raise ExperienceError('invalid_arguments')
 
 
+MAX_RECALL_OUTPUT = 16384
+
+
+def recall(data, *, root, project, allowed_files):
+    """Explicit pinned records only; advisory field checks, never authentication."""
+    try:
+        import re
+        root, project = Path(root).resolve(strict=True), Path(project).resolve(strict=True)
+        parse(encoded(data, MAX_INPUT))
+        shape(data, ('schema', 'authorized', 'query', 'records', 'limit'))
+        require(type(data['schema']) is int and data['schema'] == 1 and data['authorized'] is True)
+        shape(data['query'], ('domain', 'task_type', 'claim'))
+        for key in ('domain', 'task_type'):
+            text(data['query'][key])
+        require(data['query']['claim'] in ('qualitative', 'time_ms', 'tokens'))
+        require(type(data['limit']) is int and 1 <= data['limit'] <= 3)
+        require(type(data['records']) is list and 1 <= len(data['records']) <= 10)
+        require(type(allowed_files) in (list, tuple) and len(allowed_files) <= 50)
+        allowed = {str(location(p, root, project)) for p in allowed_files}
+        require(len(allowed) == len(allowed_files))
+        seen_paths, seen_content, matches = {}, set(), []
+        for ref in data['records']:
+            shape(ref, ('path', 'sha256'))
+            path = location(ref['path'], root, project)
+            require(type(ref['sha256']) is str and
+                    re.fullmatch('[0-9a-f]{64}', ref['sha256']) is not None)
+            if str(path) in seen_paths:
+                require(seen_paths[str(path)] == ref['sha256'], 'record_changed')
+                continue
+            raw = read_regular(path, MAX_OUTPUT, private=True)
+            digest = hashlib.sha256(raw).hexdigest()
+            require(digest == ref['sha256'], 'record_changed')
+            stored = parse(raw)
+            shape(stored, ('schema', 'declaration', 'evidence_complete',
+                           'positive_candidate_eligible', 'reasons', 'candidate_minus_baseline',
+                           'automation_allowed', 'authenticity', 'causality'))
+            declaration = stored['declaration']
+            require(type(declaration) is dict and type(declaration.get('evidence')) is dict)
+            # Authorize before opening anything named inside a record.
+            subset = []
+            for evidence in declaration['evidence'].values():
+                if evidence is not None:
+                    shape(evidence, ('path', 'sha256', 'pointer'))
+                    require(type(evidence['path']) is str and evidence['path'] in allowed,
+                            'evidence_not_allowed')
+                    if evidence['path'] not in subset:
+                        subset.append(evidence['path'])
+            fresh = assess(declaration, root=root, project=project, allowed_files=subset)
+            # JSON bytes distinguish bool/int and reject extra or altered stored fields.
+            require(encoded(stored, MAX_OUTPUT) == encoded(fresh, MAX_OUTPUT), 'assessment_changed')
+            seen_paths[str(path)] = digest
+            if digest in seen_content:
+                continue
+            seen_content.add(digest)
+            if any(declaration[k] != v for k, v in data['query'].items()):
+                continue
+            item = {k: declaration[k] for k in
+                    ('change', 'applicability', 'limitations', 'outcome', 'confounded')}
+            item.update({k: fresh[k] for k in ('evidence_complete', 'positive_candidate_eligible',
+                                              'reasons', 'candidate_minus_baseline')})
+            item['record'] = dict(ref)
+            matches.append(item)
+        result = dict(schema=1, query=dict(data['query']), matched=len(matches),
+                      returned=min(len(matches), data['limit']),
+                      omitted=max(0, len(matches) - data['limit']), records=matches[:data['limit']],
+                      requires_review=True, automation_allowed=False,
+                      authenticity='caller_declared_not_authenticated', causality='not_established')
+        encoded(result, MAX_RECALL_OUTPUT)
+        return result
+    except ExperienceError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        raise ExperienceError('invalid_private_input') from None
+
+
+def recall_main(argv):
+    try:
+        parser = Parser(description=recall.__doc__, allow_abbrev=False)
+        for name in ('input', 'root', 'project'):
+            parser.add_argument('--' + name, required=True)
+        parser.add_argument('--allow', action='append', default=[])
+        args = parser.parse_args(argv)
+        path = location(args.input, Path(args.root).resolve(strict=True), Path(args.project).resolve(strict=True))
+        data = parse(read_regular(path, MAX_INPUT, private=True))
+        result = recall(data, root=args.root, project=args.project, allowed_files=args.allow)
+        sys.stdout.buffer.write(encoded(result, MAX_RECALL_OUTPUT))
+        return 0
+    except (ExperienceError, OSError, ValueError, TypeError, RecursionError, OverflowError) as exc:
+        code = str(exc) if isinstance(exc, ExperienceError) else 'invalid_private_input'
+        print(json.dumps({'error': code}))
+        return 2
+
+
 def main(argv=None):
+    actual = sys.argv[1:] if argv is None else argv
+    if actual and actual[0] == 'recall':
+        return recall_main(actual[1:])
     try:
         parser = Parser(description=__doc__, allow_abbrev=False)
         parser.add_argument('action', choices=('assess', 'record'))

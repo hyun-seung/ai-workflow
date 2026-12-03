@@ -84,6 +84,48 @@ invalid_private_input, record_exists, record_failed. IO/JSON 내부 오류는
 invalid_private_input으로 고정하며 생성 IO 실패는 record_failed다. 부분 파일이 남을 수 있다.
 
 정책·역할·Controller·Entry·guard·hook·trace·DB를 변경하지 않는다. daemon, 자동 검색/회수,
-prompt 주입, 전역 학습, 채택, 모델·에이전트 실행은 없다. 향후 조건부 회수는 별도 작업이다.
+prompt 주입, 전역 학습, 채택, 모델·에이전트 실행은 없다. 명시 기록의 선택적 회상은 아래 계약을 따른다.
 합성/CLI 검사는 실제 효과나 앱 전체 자동화 증명이 아니다. 실제 사례 채택·native 종료/Stop/
 usage/SQLite replay·정책 복원은 독립 검토 후 담당 조율자가 확인한다.
+
+## 명시 기록의 읽기 전용 회상
+
+`recall(data, *, root, project, allowed_files)`와 `recall` CLI는 기존 record 출력만
+후보로 받는다. 다음은 가상 입력이며 모든 키가 필수이고 추가 키는 거절한다.
+
+```json
+{"schema":1,"authorized":true,"query":{"domain":"fictional","task_type":"review","claim":"tokens"},"records":[{"path":"/example/private/experience-001.json","sha256":"<실제 64자리 소문자 SHA256>"}],"limit":2}
+```
+
+```sh
+python3 scripts/workflow_experience.py recall --input /example/private/query.json \
+  --root /example/ai-workflow --project /example/product --allow /example/private/summary.json
+```
+
+query는 정확한 domain/task_type/claim 세 필드다. 앞 두 필드는 기존 512자 제한,
+claim은 qualitative/time_ms/tokens다. schema는 정수 1, authorized는 true,
+limit는 boolean을 제외한 정수 1..3이며 기본값이 없다. records는 1..10개 path/sha256
+참조다. query 입력 32KiB, record 각각 48KiB, 출력 16KiB, 명시 허용 요약은 중복 없이
+최대 50개×64KiB다. 한 기록의 assess는 여전히 최대 5개 요약만 받는다. 기존 canonical
+경로·소유자·0700 부모·0600 단일 링크·JSON 깊이 12·중복 키/NaN 거절을 재사용한다.
+초과·잘못된 기록은 전체 실패하며 부분 성공이나 묵시적 잘라내기가 없다.
+
+모든 지정 기록의 raw hash와 정확한 record 구조를 확인하고, 선언에서 참조한 요약이
+명시 allow에 있는지 확인한 후 assess를 재계산한다. 저장된 평가 전체와 타입까지
+일치해야 한다. 해시 변경은 record_changed, 재평가 불일치는 assessment_changed,
+근거 변경은 evidence_changed다. 나머지 고정 오류 계약은 위와 같다. payload 경로를
+자동 허용하거나 디렉터리·과거 이력을 탐색하지 않는다. 중복 canonical 참조와 동일 raw
+내용은 첫 기록 하나로 센다. 다른 파일/해시는 독립 사례나 의미적 동등성을 증명하지 않는다.
+
+결과는 schema/query/matched/returned/omitted/records와 requires_review=true,
+automation_allowed=false, authenticity=caller_declared_not_authenticated,
+causality=not_established다. 중복 제거 후 정확히 일치한 기록의 입력 순서를 유지한다.
+matched는 전체 일치 수, returned는 limit 이내 수, omitted는 두 수의 차이다.
+각 항목은 record 참조, change/applicability/limitations/outcome/confounded,
+evidence_complete/positive_candidate_eligible/reasons/candidate_minus_baseline을 포함한다.
+요약 payload나 task 본문은 복사하지 않는다. hurt/no_effect/inconclusive, 근거 누락과
+혼입도 순서대로 보존하며 긍정 후보만 골라내지 않는다. stdout은 비공개로 취급한다.
+
+정확한 query 일치는 색인일 뿐이다. 적용 전에 현재 요구사항, source/revision,
+scope/profile과 조건을 사람이 비교한다. 재계산도 관측 진위·출처 인증이나 인과적 절감의
+증거가 아니며 자동 권위·채택·prompt 주입을 만들지 않는다. 동시 읽기는 파일별 시점이다.

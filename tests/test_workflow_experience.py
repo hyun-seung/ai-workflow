@@ -18,7 +18,7 @@ class ExperienceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.directory = Path(self.tmp.name)
+        self.directory = Path(self.tmp.name).resolve()
         self.source = self.directory / 'summary.json'
         self.payload = {'quality': {'status': 'pass', 'reviewer': 'independent'},
                         'conditions': {'verified': True}, 'source': {'verified': True}}
@@ -276,3 +276,162 @@ class ExperienceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ex.ExperienceError, '^record_exists$'):
                     ex.record(self.data, output=str(path), **self.kw)
                 self.assertEqual(path.read_bytes(), original)
+
+    def saved_ref(self, name, **changes):
+        data = copy.deepcopy(self.data)
+        data.update(changes)
+        path = self.directory / name
+        ex.record(data, output=str(path), **self.kw)
+        return dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def query(self, refs, limit=3):
+        return dict(schema=1, authorized=True, query=dict(domain='fictional', task_type='review',
+                                                        claim='tokens'), records=refs, limit=limit)
+
+    def test_recall_order_counts_exact_and_duplicates(self):
+        refs = [self.saved_ref('a.json'), self.saved_ref('excluded.json', domain='other'),
+                self.saved_ref('b.json', outcome='hurt'),
+                self.saved_ref('c.json', outcome='no_effect'),
+                self.saved_ref('d.json', outcome='inconclusive')]
+        duplicate = self.directory / 'duplicate.json'
+        duplicate.write_bytes(Path(refs[0]['path']).read_bytes())
+        duplicate.chmod(0o600)
+        refs.extend([refs[0], dict(path=str(duplicate), sha256=refs[0]['sha256'])])
+        result = ex.recall(self.query(refs, 2), **self.kw)
+        self.assertEqual((result['matched'], result['returned'], result['omitted']), (4, 2, 2))
+        self.assertEqual([r['outcome'] for r in result['records']], ['helped', 'hurt'])
+        self.assertTrue(result['requires_review'])
+        self.assertFalse(result['automation_allowed'])
+        self.assertEqual(result['authenticity'], 'caller_declared_not_authenticated')
+        self.assertEqual(result['causality'], 'not_established')
+        self.assertNotIn('evidence', result['records'][0])
+        self.assertEqual(result, ex.recall(self.query(refs, 2), **self.kw))
+        for key in ('domain', 'task_type', 'claim'):
+            q = self.query(refs)
+            q['query'][key] = 'qualitative' if key == 'claim' else 'REVIEW'
+            self.assertEqual(ex.recall(q, **self.kw)['matched'], 0)
+
+    def test_recall_negative_missing_confounded(self):
+        refs = [self.saved_ref('hurt.json', outcome='hurt'),
+                self.saved_ref('zero.json', outcome='no_effect'),
+                self.saved_ref('missing.json', outcome='inconclusive',
+                               evidence=dict.fromkeys(ex.SLOTS))]
+        result = ex.recall(self.query(refs), **self.kw)
+        self.assertEqual([r['outcome'] for r in result['records']], ['hurt', 'no_effect', 'inconclusive'])
+        self.assertIn('missing_evidence', result['records'][2]['reasons'])
+        confounded = self.saved_ref('confounded.json', confounded=True)
+        self.assertIn('confounded', ex.recall(self.query([confounded]), **self.kw)['records'][0]['reasons'])
+
+    def test_recall_recompute_hash_and_isolation(self):
+        ref = self.saved_ref('record.json')
+        q = self.query([ref])
+        with self.assertRaisesRegex(ex.ExperienceError, '^evidence_not_allowed$'):
+            ex.recall(q, **dict(self.kw, allowed_files=[]))
+        original = Path(ref['path']).read_bytes()
+        for field, value in [('positive_candidate_eligible', False), ('reasons', []),
+                              ('candidate_minus_baseline', 0), ('schema', True),
+                              ('evidence_complete', 1)]:
+            altered = json.loads(original)
+            if field == 'reasons':
+                value = ['forged']
+            altered[field] = value
+            Path(ref['path']).write_text(json.dumps(altered))
+            ref['sha256'] = hashlib.sha256(Path(ref['path']).read_bytes()).hexdigest()
+            with self.subTest(field=field), self.assertRaisesRegex(ex.ExperienceError, '^assessment_changed$'):
+                ex.recall(q, **self.kw)
+        Path(ref['path']).write_bytes(original)
+        with self.assertRaisesRegex(ex.ExperienceError, '^record_changed$'):
+            ex.recall(q, **self.kw)
+        ref['sha256'] = hashlib.sha256(original).hexdigest()
+        self.source.write_text('{}')
+        with self.assertRaisesRegex(ex.ExperienceError, '^evidence_changed$'):
+            ex.recall(q, **self.kw)
+
+    def test_recall_limits_types_and_private_records(self):
+        ref = self.saved_ref('record.json')
+        q = self.query([ref])
+        for key, value in [('schema', True), ('authorized', 1), ('limit', True), ('limit', 0),
+                           ('limit', 4), ('records', []), ('records', [ref] * 11),
+                           ('query', {'domain': 'fictional', 'task_type': 'review', 'claim': 'unknown'})]:
+            bad = copy.deepcopy(q)
+            bad[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ex.ExperienceError):
+                ex.recall(bad, **self.kw)
+        with self.assertRaises(ex.ExperienceError):
+            ex.recall(q, **dict(self.kw, allowed_files=[str(self.source)] * 51))
+        with self.assertRaises(ex.ExperienceError):
+            ex.recall(q, **dict(self.kw, allowed_files=[str(self.source)] * 2))
+        path = Path(ref['path'])
+        original = path.read_bytes()
+        for raw in (b'{', b'{"x":1,"x":2}', b'['*13+b']'*13, b'{"x":NaN}',
+                    b' '* (ex.MAX_OUTPUT+1), b'\xff'):
+            path.write_bytes(raw)
+            ref['sha256'] = hashlib.sha256(raw).hexdigest()
+            with self.subTest(raw_size=len(raw)), self.assertRaises(ex.ExperienceError):
+                ex.recall(q, **self.kw)
+        path.write_bytes(original)
+        ref['sha256'] = hashlib.sha256(original).hexdigest()
+        for mode in (0o644, 0o400):
+            path.chmod(mode)
+            with self.assertRaises(ex.ExperienceError):
+                ex.recall(q, **self.kw)
+        path.chmod(0o600)
+        alias = self.directory / 'alias-record.json'
+        os.link(path, alias)
+        with self.assertRaises(ex.ExperienceError):
+            ex.recall(q, **self.kw)
+        alias.unlink()
+        alias.symlink_to(path)
+        with self.assertRaises(ex.ExperienceError):
+            ex.recall(self.query([dict(path=str(alias), sha256=ref['sha256'])]), **self.kw)
+
+    def test_recall_actual_cli_private_arguments_and_no_writes(self):
+        ref = self.saved_ref('record.json')
+        inp = self.directory / 'query.json'
+        inp.write_text(json.dumps(self.query([ref])))
+        inp.chmod(0o600)
+        args = ['--input', str(inp), '--root', str(ROOT), '--project', str(ROOT), '--allow', str(self.source)]
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        result = self.cli('recall', *args)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        self.assertEqual(json.loads(result.stdout), ex.recall(self.query([ref]), **self.kw))
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
+        for argv in [('--input=PRIVATE',), ('--inp', 'PRIVATE'), ('--unknown=PRIVATE',),
+                     (*args, '--output=PRIVATE'), (*args, 'PRIVATE')]:
+            result = self.cli('recall', *argv)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (2, b'{"error": "invalid_arguments"}\n', b''))
+        for raw in (b'{PRIVATE', b'{"x":1,"x":2}', b'['*13+b']'*13,
+                    b' '*(ex.MAX_INPUT+1), b'{"x":NaN}'):
+            inp.write_bytes(raw)
+            result = self.cli('recall', *args)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (2, b'{"error": "invalid_private_input"}\n', b''))
+
+    def test_recall_fifty_allowed_summaries_and_output_bound(self):
+        allowed, refs = [], []
+        for i in range(10):
+            data = copy.deepcopy(self.data)
+            data['change'] = 'fictional-' + str(i)
+            for slot in ex.SLOTS:
+                path = self.directory / ('summary-%s-%s.json' % (i, slot))
+                path.write_text(json.dumps({slot: self.payload[slot]}))
+                path.chmod(0o600)
+                allowed.append(str(path))
+                data['evidence'][slot] = dict(path=str(path), pointer='/' + slot,
+                                            sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            path = self.directory / ('record-%s.json' % i)
+            ex.record(data, output=str(path), **dict(self.kw, allowed_files=allowed[-5:]))
+            refs.append(dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+        result = ex.recall(self.query(refs), **dict(self.kw, allowed_files=allowed))
+        self.assertEqual((result['matched'], result['returned'], result['omitted']), (10, 3, 7))
+        self.assertEqual(len(allowed), 50)
+        large = [self.saved_ref('large-%s.json' % i, change='\U0001f600'*511+str(i),
+                                applicability='\U0001f600'*512, limitations='\U0001f600'*512)
+                 for i in range(3)]
+        with self.assertRaisesRegex(ex.ExperienceError, '^size_limit$'):
+            ex.recall(self.query(large), **self.kw)
+        conflict = copy.deepcopy(refs[0])
+        conflict['sha256'] = '0'*64
+        with self.assertRaisesRegex(ex.ExperienceError, '^record_changed$'):
+            ex.recall(self.query([refs[0], conflict]), **dict(self.kw, allowed_files=allowed))
