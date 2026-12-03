@@ -458,7 +458,23 @@ class CollectionTests(unittest.TestCase):
                     finally:db.close()
 
     def test_selected_cli_fake_native_and_safe_error(self):
-        self.followup_fixture()
+        worker = self.followup_fixture()
+        from lifecycle_io import digest
+        import draft_coordinator_binding as draft
+        import subprocess
+        Path(self.config["directory"]).mkdir(mode=0o700)
+        worker.chmod(0o600); self.db.chmod(0o600)
+        recipe = self.save("draft-recipe.json", dict(schema_version=1, hook_config=str(self.inputs/"config.json"),
+            operation_id="operation", session_file=str(worker), session_id="worker_session", native_turn_id="later",
+            scope="single_work", source_sha256=hashlib.sha256(worker.read_bytes()).hexdigest(),
+            config_sha256=hashlib.sha256((self.inputs/"config.json").read_bytes()).hexdigest(),
+            registration_sha256=digest(self.ledger["operations"]["operation"])))
+        generated=self.root/"generated.json"
+        child=subprocess.run([sys.executable,draft.__file__,"--worker","--input",str(recipe),"--output",str(generated)],capture_output=True,text=True)
+        self.assertEqual(child.returncode,0,child.stdout)
+        self.assertEqual(json.loads(generated.read_bytes()),json.loads((self.inputs/"later.json").read_bytes()))
+        self.manifest["worker_sources"][1]["selection_file"]=str(generated)
+        self.save_manifest()
         self.native.return_value['result']['worker']['startOptions']['launch']['requested'].update(model=None, effort=None)
         import subprocess
         fake=self.root/'fake-native'

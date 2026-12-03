@@ -49,6 +49,83 @@ hook config는 [완료 hook](completion-hook.md)의 기존 형식이다. binding
 
 ## 재실행과 원자성
 
+### 선택한 worker followup 초안
+
+하나의 등록 operation과 이미 비공개로 확인한 source/session/닫힌 턴을 명시하면
+`build_worker(input_file, output_file)` 또는 아래 CLI가 기존 `worker_followup` selection만
+생성한다. recipe는 다음 정확한 필드만 받는다. 해시 자리표시자는 실제 64자리 소문자 hex로 바꾼다.
+
+```json
+{
+  "schema_version": 1,
+  "hook_config": "/private/path/inputs/hook.json",
+  "operation_id": "operation_example",
+  "session_file": "/private/path/sources/worker.jsonl",
+  "session_id": "worker_session",
+  "native_turn_id": "later",
+  "scope": "single_work",
+  "source_sha256": "<exact source bytes SHA256>",
+  "registration_sha256": "<complete selected operation digest>",
+  "config_sha256": "<exact config bytes SHA256>"
+}
+```
+
+허용된 명시 파일만 로컬에서 읽어 source/config는 raw bytes SHA256을 계산하고,
+등록은 변경하지 않은 `lifecycle_io.digest(ledger['operations']['operation_example'])`를
+사용한다. 등록 digest의 정렬된 compact JSON은 기본 `ensure_ascii=True`다.
+selection 파일의 `ensure_ascii=False` 직렬화와 서로 다르다. 해시는 동일성 확인이며
+`single_work`는 모든 메시지를 직접 확인한 호출자의 수동 선언이다. 다른 assignment가
+없다는 사실도 의미상 같은 작업임을 인증하지 않는다.
+
+```sh
+python3 scripts/draft_coordinator_binding.py --worker \
+  --input /private/path/inputs/recipe.json \
+  --output /private/path/drafts/selection.json
+```
+
+stdout의 `status:draft`, `requires_review:true`, `execution_authorized:false`, 세 입력 pin과
+`selection_sha256`, `replay`는 검토용 메타데이터다. 파일에는 기존 selection의 16개 필드만
+있으며 원문·사용량 이벤트가 없다. 원본 assignment, 등록 actor와 모든 선택 메시지의
+순서·line/hash·작업 범위를 비공개로 검토한 뒤, 별도 수입 허용을 받아 기존 manifest의
+해당 `worker_sources` 항목에 `selection_file`을 지정한다.
+
+```json
+{
+  "operation_id": "operation_example",
+  "session_file": "/private/path/sources/worker.jsonl",
+  "session_id": "worker_session",
+  "expected": {"model": "example-model", "effort": "high", "reviewer": "auto_review"},
+  "selection_file": "/private/path/drafts/selection.json"
+}
+```
+
+`expected`는 실제 승인된 기존 프로필로 명시하며 초안에서 추론하지 않는다. 나머지 manifest
+필드를 유지하고 followup만 수집할 때 `coordinator_turns:[]`로 기존
+`--manifest/--directory/--orca-cli` 명령을 사용한다. 실제 collector는 매번 native 종료·process
+identity·effective/context/profile·현재 operation/source/selection 및 transaction/replay를 새로
+검증한다. 초안 생성은 native 실행·수집·import·finish·release·receipt·논리 DB/ledger 쓰기를
+하지 않으며 실제 native 지원 증거도 아니다. 합성 fake-native CLI 검사는 연결 확인에 한정한다.
+
+recipe는 64 KiB, config/selection은 1 MiB, ledger는 16 MiB, 깊이는 64, 선택 메시지는
+1..1000개다. source의 기존 128 MiB/줄 8 MiB 한도와 기존 validator를 유지한다.
+경로는 canonical 절대 경로와 기존 부모를 사용한다. recipe/config/ledger/DB/output은 소유자 전용 일반 단일 링크 파일이어야 한다. 명시한 읽기 전용 source만 파일0644·부모0755도 허용하며, 둘 다 현재 사용자 소유이고 group/other 쓰기 권한이 없어야 한다. symlink/hardlink·특수 파일·원본 변경 검사는 그대로이고 원본 권한을 고치거나 원문 사본을 만들지 않는다.
+metadata/output은 0600·소유자 전용 부모를 유지한다. source는 현재 사용자에게 이미 읽기 가능해야 하며 이 예외는 추가 읽기 권한·native/import 승인을 부여하지 않는다.
+metadata/output은 프로젝트·공개 template 밖에 두고 config.directory 하위와 입력·sidecar
+alias는 출력으로 쓸 수 없다. 권한 수리나 디렉터리 생성은 하지 않는다.
+매 호출 pin·입력·등록 actor를 다시 검사하고 0600 exclusive 출력 또는 동일 bytes replay만
+허용한다. source/등록 pin을 바꾸려면 새 비공개 검토와 recipe, 새 output 경로를 선택한다.
+이는 호출자 의도이며 과거 recipe를 인증하는 journal은 없다.
+쓰기/fsync 실패에는 고정 오류와 불완전한 전용 출력이 남을 수 있고 자동 삭제하지 않는다.
+협력적인 파일 시스템 시점 검사이므로 악의적인 동시 경로 교체·crash 원자성을 보장하지
+않으며 readonly SQLite 접근은 환경에 따라 sidecar를 만들 수 있다.
+
+성공은 exit 0, 적격하지 않은 턴은 고정 `worker_followup_ineligible`/exit 1,
+pin·경로·등록·인자 오류는 고정 `draft_validation_failed`/exit 2다. 원문 오류는 출력하지 않는다.
+기존 coordinator CLI와 collection/selection 스키마를 유지한다. 부분·미측정 범위와 Stop 상태는
+그대로이며 요청 전체 사용량·토큰 절감·앱 자동 적용을 주장하지 않는다. 변경 소스의 독립 기능
+검토와 실제 선택 초안 equality/replay, native lifecycle/Stop/usage/이전 DB 행 및 정책 복원은
+별도 최종 확인 대상이다.
+
 native 수집 전에 manifest/config/binding 파일의 바이트 해시와 worker 등록 mapping을 고정한다. worker 재실행과 DB 복원도 현재 native 관측이 필수다. running·확인 불가·잘못된 mapping은 과거 종료 snapshot으로 우회할 수 없다. 각 native 관측은 별도의 비공개 native-check 파일로 남기며 원래 metadata/evidence 바이트를 변경하지 않는다. 각 원본은 재실행마다 다시 읽고 저장된 측정·귀속·세션·경로·구간 context와 대조한다. 정상적으로 뒤에 추가된 턴 때문에 전체 transcript 해시가 바뀐 것은 거부 사유가 아니다. 누락·중단·변경·모호한 원본은 저장 snapshot으로 우회하지 않는다. 동일 journal을 다른 manifest나 binding으로 다시 연결할 수 없다.
 
 메타데이터 경로·바이트와 journal을 DB보다 먼저 보존한다. 읽기 전용 live SQLite를 비공개 clone으로 backup하고 기존 `import_usage`로 모든 항목과 물리 구간 충돌을 검사한다. clone에서 새로 생긴 event/collection만 실제 `Store.import_bundle` 한 transaction에 전달하며 request/actor 상태를 복사하지 않는다. 동시 충돌은 transaction을 rollback한다. 동일 재실행은 측정과 evidence를 중복 생성하지 않으며 DB 복원 뒤 사라진 이벤트는 같은 ID로 재수입할 수 있다.

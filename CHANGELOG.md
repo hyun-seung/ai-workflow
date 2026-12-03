@@ -4,6 +4,13 @@
 
 No additional release notes yet.
 
+## 0.2.0 — review-only worker followup selection drafts; no tagged release
+
+- Optional `build_worker` / `--worker` generates a review-only followup selection from one explicitly pinned source and registered operation. It derives assignment/message hashes without importing usage or authorizing native actions; existing coordinator and collection routes remain separate.
+- Explicit owned read-only sources may retain provider-created `0644` files and `0755` parents when neither is writable by other users. Metadata/output privacy and all identity, pin and eligibility checks remain strict.
+- Verified 60 focused tests, an independent 15-case correction review and equality/immutable replay against one previously reviewed real selection without changing its source permissions or database rows. Initial design and adoption failures remain preserved, alongside the separately approved correction and eight exact native closures with collected Stop usage.
+- Actual implementation followed independent design review and a final review of the changed source. Drafting still requires private message review and a separate collection decision; this is not automatic attribution, full coverage or a token-savings claim.
+
 ## 0.1.2 — leading empty usage notification compatibility; no tagged release
 
 - Distinguish explicit `token_count.info:null` notifications from malformed counters. Only a leading prefix inside a validated closed turn is skipped before its first real counter; missing usage stays unavailable and existing baseline, increment, subset and ownership checks remain strict.
