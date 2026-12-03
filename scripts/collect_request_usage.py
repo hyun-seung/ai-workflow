@@ -248,7 +248,12 @@ def collect(manifest_file, directory, cli):
                     profile_data['contexts'] = selected_contexts
                     current = _inspect_parsed_session(profile_data, op['task_id'], op['dispatch_id'], w['expected'], live_snapshot, m['request_id'], c['role'])
                     for stage in ('requested', 'launch_effective'):
-                        if any(current[stage].get(k) != w['expected'][k] for k in ('model', 'effort')):
+                        # Observed requested null means no override; actual effective values remain required.
+                        profile = current[stage]
+                        if profile['status'] != 'observed' or any(
+                                profile[k] != w['expected'][k]
+                                for k in ('model', 'effort')
+                                if stage == 'launch_effective' or profile[k] is not None):
                             raise ValueError('worker_profile_unavailable')
                     current.update(kind='orca_codex_worker_followup', worker_followup_binding=selection,
                                    assignment_provenance=usage['assignment_provenance'], dispatch_usage=usage)

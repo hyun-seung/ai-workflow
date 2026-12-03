@@ -312,6 +312,98 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(result,self.run_collect())
         self.assertEqual(len([e for e in self.data()['events'] if e['kind']=='usage']),3)
 
+    def test_followup_native_default_requested_replay(self):
+        self.followup_fixture()
+        launch = self.native.return_value['result']['worker']['startOptions']['launch']
+        launch['requested'].update(model=None, effort=None)
+        result = self.run_collect()
+        before = self.data()
+        evidence = {p:p.read_bytes() for p in self.out.glob('*.json')}
+        for p in self.out.glob('batch.worker.*.json'):
+            record = json.loads(p.read_text())
+            self.assertEqual(record['requested']['status'], 'observed')
+            self.assertIsNone(record['requested']['model'])
+            self.assertIsNone(record['requested']['effort'])
+            self.assertEqual(record['requested']['source']['kind'], 'orca.worker-show.launch.requested')
+            self.assertEqual(record['launch_effective']['model'], 'example-model')
+            self.assertEqual(record['verification']['status'], 'pass')
+        self.assertEqual(result, self.run_collect())
+        self.assertEqual(before, self.data())
+        self.assertTrue(all(p.read_bytes() == raw for p,raw in evidence.items()))
+
+    def test_followup_mixed_requested_defaults(self):
+        self.followup_fixture()
+        launch = self.native.return_value['result']['worker']['startOptions']['launch']
+        self.manifest['worker_sources'] = self.manifest['worker_sources'][1:2]
+        for field in ('model', 'effort'):
+            with self.subTest(field=field):
+                self.manifest['id'] = 'mixed_' + field
+                self.save_manifest()
+                launch['requested'] = dict(launch['effective'], **{field:None})
+                result = self.run_collect()
+                self.assertEqual(len(result['measurement_keys']), 1)
+                record = json.loads((self.out/(self.manifest['id']+'.worker.0.json')).read_text())
+                self.assertIsNone(record['requested'][field])
+
+    def test_followup_invalid_launch_proof_before_import(self):
+        self.followup_fixture()
+        self.manifest['worker_sources'] = self.manifest['worker_sources'][1:2]
+        self.save_manifest()
+        original = copy.deepcopy(self.native.return_value)
+        before = self.data()
+        cases = []
+        for stage in ('requested', 'effective'):
+            for value in (None, [], 'bad', {}):
+                cases.append((stage, 'block', value))
+            cases.append((stage, 'missing', None))
+            for field in ('agent', 'model', 'effort'):
+                cases += [(stage, field, 'wrong'), (stage, field, 7), (stage, 'missing_'+field, None)]
+            if stage == 'effective':
+                cases += [(stage, 'model', None), (stage, 'effort', None)]
+        for stage, field, value in cases:
+            with self.subTest(stage=stage, field=field, value=value):
+                native = copy.deepcopy(original)
+                launch = native['result']['worker']['startOptions']['launch']
+                if field == 'block': launch[stage] = value
+                elif field == 'missing': del launch[stage]
+                elif field.startswith('missing_'): del launch[stage][field[8:]]
+                else: launch[stage][field] = value
+                self.native.return_value = native
+                with patch.object(collector, 'import_usage') as imported:
+                    with self.assertRaises((ValueError, TypeError, AttributeError)):
+                        self.run_collect()
+                    imported.assert_not_called()
+                self.assertEqual(before, self.data())
+
+    def test_followup_default_requires_context_and_native_identity(self):
+        worker = self.followup_fixture()
+        self.manifest['worker_sources'] = self.manifest['worker_sources'][1:2]
+        self.save_manifest()
+        original = copy.deepcopy(self.native.return_value)
+        original['result']['worker']['startOptions']['launch']['requested'].update(model=None, effort=None)
+        rows = worker.read_bytes()
+        before = self.data()
+        cases = [('context', k, v) for k in ('model', 'effort') for v in (None, 'wrong')]
+        cases += [('dispatch', k, 'wrong') for k in ('id','taskId','runId','processIncarnation')]
+        cases += [('worker', k, 'wrong') for k in ('dispatchId','runId')]
+        cases += [('dispatch','hostScope',dict(kind='remote'))]
+        for stage, field, value in cases:
+            with self.subTest(stage=stage, field=field, value=value):
+                worker.write_bytes(rows)
+                native = copy.deepcopy(original)
+                if stage == 'context':
+                    data = [json.loads(line) for line in rows.splitlines()]
+                    payload = data[7]['payload']
+                    if field == 'model': payload['model'] = value
+                    else: payload['effort'] = value
+                    worker.write_text(''.join(json.dumps(r)+'\n' for r in data))
+                else: native['result'][stage][field] = value
+                self.native.return_value = native
+                with patch.object(collector, 'import_usage') as imported:
+                    with self.assertRaises(ValueError): self.run_collect()
+                    imported.assert_not_called()
+                self.assertEqual(before, self.data())
+
     def test_selected_binding_mutation_and_late_native_fail_atomically(self):
         self.followup_fixture(); before = self.data()
         binding = json.loads((self.inputs/'later.json').read_text()); binding['messages'][0]['sha256']='0'*64
@@ -367,6 +459,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_selected_cli_fake_native_and_safe_error(self):
         self.followup_fixture()
+        self.native.return_value['result']['worker']['startOptions']['launch']['requested'].update(model=None, effort=None)
         import subprocess
         fake=self.root/'fake-native'
         fake.write_text('#!'+sys.executable+'\nimport json\nprint('+repr(json.dumps(self.native.return_value))+')\n')

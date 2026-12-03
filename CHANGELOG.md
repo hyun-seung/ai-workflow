@@ -4,6 +4,13 @@
 
 No additional release notes yet.
 
+## 0.1.1 — native default followup profile compatibility; no tagged release
+
+- Explicit worker followup collection preserves observed null requested model/effort as no override, while requiring every explicit request and actual effective/selected-context profile to match expectations.
+- Missing or malformed launch proof, native identity mismatches and unknown or mismatched effective/context values still reject before import. Existing schemas, saved measurements and replay checks remain unchanged.
+- Verified 45 focused tests and an independent 41-case API/CLI review. A selected closed reply from an existing native-default worker passed clone import/replay/restore and actual import/replay, appending one followup event while preserving original measurements, receipts and prior rows.
+- The initial blocked 0.1.0 adoption evidence remains retained. Ten native executions were closed and the original policy restored; one earlier invalid-counter observation remains pending/unmeasured. Collection is partial and explicit, not automatic followup coverage or a token-savings claim.
+
 ## 0.1.0 — explicit worker followup usage; no tagged release
 
 - Added optional finite worker selection files for stable original-interval replay and explicitly bound closed followup turns with original assignment/operation/native identity proof.
