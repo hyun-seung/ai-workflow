@@ -366,7 +366,7 @@ class _SelectedSource:
 
 
 def inspect_session(project, session_file, session_id, task_id, dispatch_id, expected=None, worker_snapshot=None,
-                    request_id=None, role=None, archived_project=False):
+                    request_id=None, role=None, archived_project=False, *, selected_interval=None):
     for value in (session_id, task_id, dispatch_id):
         identifier(value)
     if (request_id is None) != (role is None):
@@ -379,6 +379,14 @@ def inspect_session(project, session_file, session_id, task_id, dispatch_id, exp
     if set(expected) - set(FIELDS) or any(label(v) is None for v in expected.values()):
         raise ValueError("invalid_expectation")
     data = read_session(project, session_file, session_id, archived_project)
+    return _inspect_parsed_session(data, task_id, dispatch_id, expected, worker_snapshot,
+                                   request_id, role, archived_project, selected_interval=selected_interval)
+
+
+def _inspect_parsed_session(data, task_id, dispatch_id, expected=None, worker_snapshot=None,
+                            request_id=None, role=None, archived_project=False, *, selected_interval=None):
+    expected = expected or {}
+    session_id = data['meta']['id']
     project, path = data['project'], data['path']
     contexts, assignments, measurements = data['contexts'], data['assignments'], data['measurements']
     boundaries, user_lines, inherited = data['boundaries'], data['user_lines'], data['inherited']
@@ -393,6 +401,10 @@ def inspect_session(project, session_file, session_id, task_id, dispatch_id, exp
     end = assignments[index + 1]["context_line"] if index + 1 < len(assignments) else n + 1
     if start is None or end is None or end <= target["line"] or (index and start <= assignments[index - 1]["line"]):
         raise ValueError("assignment_context_boundary_unknown")
+    if selected_interval is not None:
+        from dispatch_usage import validate_selected_interval
+        validate_selected_interval(selected_interval)
+        end = selected_interval['end_line']
     selected = [c for c in contexts if start <= c["line"] < end]
     checks = {}
     comparisons = [(field, field, wanted) for field, wanted in expected.items()]
@@ -400,7 +412,7 @@ def inspect_session(project, session_file, session_id, task_id, dispatch_id, exp
                     if requested[field] is not None]
     for key, field, wanted in comparisons:
         values = [c["values"][field] for c in selected]
-        state = "fail" if any(v is not None and v != wanted for v in values) else "unverified" if None in values else "pass"
+        state = "unverified" if not values and selected_interval is not None else "fail" if any(v is not None and v != wanted for v in values) else "unverified" if None in values else "pass"
         checks[key] = {"expected": wanted, "status": state}
     verdict = "fail" if any(c["status"] == "fail" for c in checks.values()) else "unverified" if any(c["status"] == "unverified" for c in checks.values()) else "pass" if checks else "not_requested"
     relevant = [m for m in measurements if target["line"] < m["line"] < end]
@@ -427,7 +439,7 @@ def inspect_session(project, session_file, session_id, task_id, dispatch_id, exp
              "assignment_count_in_snapshot": len(assignments),
              "includes_coordinator_or_reviewers": False}
     dispatch_usage = collect_dispatch_usage(session_id, target, assignments, boundaries, measurements,
-                                            user_lines, request_id, role, inherited)
+                                            user_lines, request_id, role, inherited, selected_interval=selected_interval)
     return {"schema_version": 1, "kind": "orca_codex_metadata", "recorded_at": datetime.now(timezone.utc).isoformat(),
             "environment": "orca", "provider": "codex", "project": str(project), "binding": target,
             "session": meta, "source": {"path": str(path), "sha256": data["sha256"], "bytes": size,

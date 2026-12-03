@@ -43,15 +43,18 @@ def validate_usage(usage):
                 'dispatch_id', 'actor_id', 'session_id', 'source', 'measurement_key', 'measurements',
                 'issues', 'interval', 'baseline', 'final', 'increments', 'request_binding'}
     version = usage.get('version') if isinstance(usage, dict) else None
+    followup = type(version) is int and version == 4
+    if followup:
+        expected.update({'message_bindings', 'assignment_provenance'})
     turn = type(version) is int and version in (2, 3)
     if turn:
         expected.add('message_bindings' if version == 3 else 'message_sha256')
     if not isinstance(usage, dict) or set(usage) != expected:
         raise ValueError('Unsupported dispatch usage record')
     u = usage
-    if (type(u['version']) is not int or u['version'] not in ((2, 3) if turn else (1,)) or u['status'] != 'measured' or
-            u['scope'] != ('native_turn' if turn else 'dispatch') or u['task_attributed'] is not True or u['issues'] != [] or
-            u['source'] != SOURCE or u['request_binding'] != ('explicit_native_turn' if turn else 'explicit') or
+    if (type(u['version']) is not int or u['version'] not in ((2, 3) if turn else (4,) if followup else (1,)) or u['status'] != 'measured' or
+            u['scope'] != ('native_turn' if turn else 'worker_followup' if followup else 'dispatch') or u['task_attributed'] is not True or u['issues'] != [] or
+            u['source'] != SOURCE or u['request_binding'] != ('explicit_native_turn' if turn else 'explicit_worker_followup' if followup else 'explicit') or
             not isinstance(u['role'], str) or u['role'] not in ROLE_IDS):
         raise ValueError('Usage must be measured and explicitly attributed')
     for key in ('request_id', 'task_id', 'actor_id', 'session_id'):
@@ -63,7 +66,7 @@ def validate_usage(usage):
     elif ident(u['dispatch_id']) != u['actor_id']:
         raise ValueError('Native usage actor must match dispatch')
     interval = u['interval']
-    binding = 'binding_line' if turn else 'assignment_line'
+    binding = 'binding_line' if turn or followup else 'assignment_line'
     if not isinstance(interval, dict) or set(interval) != {'native_turn_id', 'start_line', binding, 'end_line', 'started_at', 'finished_at'}:
         raise ValueError('Invalid usage interval')
     ident(interval['native_turn_id'])
@@ -73,7 +76,7 @@ def validate_usage(usage):
         integer(interval[key], 1)
     if not interval['start_line'] < interval[binding] < interval['end_line']:
         raise ValueError('Invalid usage interval order')
-    if version == 3:
+    if version in (3, 4):
         messages = u['message_bindings']
         if not isinstance(messages, list) or not 1 <= len(messages) <= 1000:
             raise ValueError('Invalid usage message bindings')
@@ -131,6 +134,52 @@ def validate_usage(usage):
         if u['measurements'][key] is not None and totals[key] != u['measurements'][key]:
             raise ValueError('Usage does not match recorded increments')
 
+    if followup:
+        validate_provenance(u)
+        if u['message_bindings'][-1]['line'] >= min([i['line'] for i in u['increments']] + [u['final']['line']]):
+            raise ValueError('worker_followup_message_binding_mismatch')
+
+
+def validate_provenance(u):
+    from native_record import identifier
+    p = u['assignment_provenance']
+    if not isinstance(p, dict) or set(p) != set('assignment message_sha256 operation_id operation_binding registered_actor_id project source_path'.split()):
+        raise ValueError('invalid_worker_followup_provenance')
+    a, op = p['assignment'], p['operation_binding']
+    if not isinstance(a, dict) or set(a) != set('line context_line orca_session_id task_id dispatch_id'.split()):
+        raise ValueError('invalid_worker_followup_provenance')
+    for k in ('operation_id', 'registered_actor_id'): identifier(p[k])
+    identifier(a['orca_session_id'])
+    if (not isinstance(p['message_sha256'], str) or not re.fullmatch('[a-f0-9]{64}', p['message_sha256']) or
+            not integer(a['line'], 1) < u['interval']['start_line'] or
+            not integer(a['context_line'], 1) < a['line'] or u['role'] == 'coordinator' or
+            any(a[k] != u[k] for k in ('task_id', 'dispatch_id')) or
+            not isinstance(op, dict) or set(op) != set('request_id task_id dispatch_id run_id plan'.split())):
+        raise ValueError('invalid_worker_followup_provenance')
+    for k in ('request_id', 'task_id', 'dispatch_id'):
+        if op[k] != u[k]: raise ValueError('worker_followup_operation_changed')
+    identifier(op['run_id'])
+    plan = op['plan']; c = plan.get('usage_collection', {})
+    if (plan.get('agent') != 'codex' or plan.get('project') != p['project'] or
+            c.get('role') != u['role'] or c.get('actor_id') != p['registered_actor_id']):
+        raise ValueError('worker_followup_operation_changed')
+    for k in ('project', 'source_path'):
+        v = p[k]
+        if not isinstance(v, str) or len(v) > 4096 or not Path(v).is_absolute() or str(Path(v)) != v or '..' in Path(v).parts:
+            raise ValueError('invalid_worker_followup_provenance')
+
+
+def compatible_original(a, b):
+    if b.get('version') != 4: a, b = b, a
+    if b.get('version') != 4: return False
+    validate_usage(a); validate_usage(b)
+    if any(a[k] != b[k] for k in ('request_id', 'task_id', 'dispatch_id', 'actor_id', 'session_id', 'role')):
+        return False
+    if a['version'] == 4:
+        return a['assignment_provenance'] == b['assignment_provenance']
+    return (a['version'] == 1 and a['interval']['assignment_line'] == b['assignment_provenance']['assignment']['line']
+            and a['interval']['end_line'] < b['interval']['start_line'])
+
 
 def validate_event(row):
     from trace_store import ident, stamp
@@ -177,7 +226,7 @@ def physical_span(usage):
 def reject_physical_conflict(a, b):
     if isinstance(a.get('measurement_key'), str) and a['measurement_key'] == b.get('measurement_key'):
         raise ValueError('Physical usage key already belongs to another actor')
-    if isinstance(a.get('dispatch_id'), str) and a['dispatch_id'] == b.get('dispatch_id'):
+    if isinstance(a.get('dispatch_id'), str) and a['dispatch_id'] == b.get('dispatch_id') and not compatible_original(a, b):
         raise ValueError('Dispatch already has a different usage observation')
     sa, ia = physical_span(a); sb, ib = physical_span(b)
     if sa is not None and sa == sb:
@@ -187,9 +236,16 @@ def reject_physical_conflict(a, b):
             raise ValueError('Usage intervals overlap in the same session')
 
 
-def validate_owner_legacy(legacy, usage):
+def validate_owner_legacy(legacy, usage, *, strict_original=False):
     if not attributed(legacy):
         return
+    if usage.get('version') == 4 and compatible_original(legacy, usage):
+        reject_physical_conflict(legacy, usage)
+        return
+    if strict_original and legacy.get('version') == 1 and usage.get('version') == 1:
+        try: validate_usage(legacy)
+        except ValueError: raise ValueError('Legacy attributed actor usage needs explicit reconciliation') from None
+        if legacy != usage: raise ValueError('Legacy original representation mismatch')
     if legacy.get('measurement_key') != usage['measurement_key'] or legacy.get('measurements') != usage['measurements']:
         raise ValueError('Legacy attributed actor usage needs explicit reconciliation')
     session, interval = physical_span(legacy)
@@ -204,11 +260,17 @@ def validate_legacy_actor(store, row):
     if not attributed(legacy):
         return
     physical_span(legacy)
-    for (body,) in store.db.execute("SELECT body FROM records WHERE kind='event' AND json_extract(body,'$.kind')='usage'"):
-        event = json.loads(body); usage = event['detail']['usage']
+    events = [json.loads(body) for (body,) in store.db.execute(
+        "SELECT body FROM records WHERE kind='event' AND json_extract(body,'$.kind')='usage'")]
+    strict_original = any(e['actor_id'] == row['id'] and e['detail']['usage'].get('version') == 4 for e in events)
+    for event in events:
+        usage = event['detail']['usage']
         if event['actor_id'] == row['id']:
-            validate_owner_legacy(legacy, usage)
+            if usage.get('version') == 4 and (row.get('request_id') != usage['request_id'] or row.get('role') != usage['role']):
+                raise ValueError('worker_followup_owner_mismatch')
+            validate_owner_legacy(legacy, usage, strict_original=strict_original)
         else:
+            if legacy.get('dispatch_id') == usage.get('dispatch_id'): raise ValueError('Physical usage owner mismatch')
             reject_physical_conflict(legacy, usage)
     for (body,) in store.db.execute("SELECT body FROM records WHERE kind='actor' AND id!=?", (row['id'],)):
         other = json.loads(body).get('usage', {})
@@ -221,17 +283,31 @@ def validate_store(store, row):
     u = row['detail']['usage']
     others = store.db.execute("SELECT body FROM records WHERE kind='event' AND "
                              "json_extract(body,'$.kind')='usage' AND id!=?", (row['id'],)).fetchall()
-    for (body,) in others:
-        other = json.loads(body)['detail']['usage']
+    others = [json.loads(body) for (body,) in others]
+    for e in others:
+        other = e['detail']['usage']
+        if e['actor_id'] != row['actor_id'] and (other.get('dispatch_id') == u.get('dispatch_id') or compatible_original(other, u)):
+            raise ValueError('Physical usage owner mismatch')
         reject_physical_conflict(other, u)
     actor = json.loads(store.db.execute("SELECT body FROM records WHERE kind='actor' AND id=?", (row['actor_id'],)).fetchone()[0])
     if u['scope'] == 'native_turn' and (actor.get('parent_id') is not None or row['actor_id'] != u['actor_id']):
         raise ValueError('Coordinator turn requires its explicitly bound root actor')
+    if u['version'] == 4 and (row['actor_id'] != u['assignment_provenance']['registered_actor_id'] or actor['request_id'] != u['request_id'] or actor['role'] != u['role']):
+        raise ValueError('worker_followup_owner_mismatch')
     legacy = actor.get('usage', {})
-    validate_owner_legacy(legacy, u)
+    # Full original equality is part of the opt-in v4 coexistence contract;
+    # legacy-only v1 imports keep accepting their old abbreviated observations.
+    strict_original = u['version'] == 4 or any(
+        e['actor_id'] == row['actor_id'] and e['detail']['usage'].get('version') == 4 for e in others)
+    validate_owner_legacy(legacy, u, strict_original=strict_original)
+    if u['version'] == 4:
+        for e in others:
+            if e['actor_id'] == row['actor_id']:
+                validate_owner_legacy(legacy, e['detail']['usage'], strict_original=True)
     for (body,) in store.db.execute("SELECT body FROM records WHERE kind='actor' AND id!=?", (row['actor_id'],)):
         other_actor = json.loads(body); prior = other_actor.get('usage', {})
         if attributed(prior):
+            if prior.get('dispatch_id') == u.get('dispatch_id'): raise ValueError('Physical usage owner mismatch')
             reject_physical_conflict(prior, u)
 
 
@@ -278,7 +354,7 @@ def import_usage(store, filename, actor_id=None, task_title=None):
     if ('dispatch_usage' in record) == ('turn_usage' in record):
         raise ValueError('Exactly one usage record is required')
     u = record.get('turn_usage') if 'turn_usage' in record else record['dispatch_usage']; validate_usage(u)
-    owner = ident(actor_id if actor_id is not None else u['actor_id'])
+    owner = ident(actor_id if actor_id is not None else u['assignment_provenance']['registered_actor_id'] if u['version'] == 4 else u['actor_id'])
     detail = dict(version=1, task_title=task_title if task_title is not None else u['task_id'], usage=copy.deepcopy(u))
     event = dict(id=event_id(u['measurement_key']), request_id=u['request_id'], actor_id=owner, kind='usage',
                  source='trace.native-usage', source_id=u['measurement_key'], time=stamp(u['interval']['finished_at']),
@@ -297,7 +373,7 @@ def import_usage(store, filename, actor_id=None, task_title=None):
                     input_sha256=hashlib.sha256(raw).hexdigest(), native_source=origin,
                     actor_mapping='explicit' if actor_id is not None else 'native_turn_actor' if u['scope'] == 'native_turn' else 'native_dispatch_actor')
     from trace_profiles import build as build_profile
-    profile = build_profile(record, event, path, raw)
+    profile = None if u['version'] == 4 else build_profile(record, event, path, raw)
     store.import_bundle(dict(schema_version=1, requests=[], actors=[],
                             events=[event] + ([profile[0]] if profile else []),
                             collections=[evidence] + ([profile[1]] if profile else [])))

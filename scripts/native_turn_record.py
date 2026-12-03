@@ -147,3 +147,60 @@ def main(argv=None):
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
+
+def validate_worker_followup_binding(binding):
+    from dispatch_usage import ROLE_IDS
+    keys = set('schema_version kind scope request_id operation_id task_id dispatch_id run_id actor_id role project source_path session_id native_turn_id assignment messages'.split())
+    if (not isinstance(binding, dict) or set(binding) != keys or
+            type(binding['schema_version']) is not int or binding['schema_version'] != 1 or
+            binding['kind'] != 'worker_followup' or binding['scope'] != 'single_work' or
+            binding['role'] not in ROLE_IDS - {'coordinator'}):
+        raise ValueError('invalid_worker_followup_binding')
+    for k in ('request_id', 'operation_id', 'task_id', 'dispatch_id', 'run_id', 'actor_id', 'session_id', 'native_turn_id'):
+        identifier(binding[k])
+    for k in ('project', 'source_path'):
+        v = binding[k]
+        if not isinstance(v, str) or len(v) > 4096 or not Path(v).is_absolute() or str(Path(v).resolve()) != v:
+            raise ValueError('invalid_worker_followup_binding')
+    proxy = dict(schema_version=2, request_id=binding['request_id'], actor_id=binding['actor_id'],
+                 task_id=binding['task_id'], role='coordinator', native_turn_id=binding['native_turn_id'],
+                 scope='single_work', messages=binding['messages'])
+    validate_binding(proxy)
+    validate_binding(dict(proxy, messages=[binding['assignment']]))
+
+
+def collect_worker_followup(data, binding, operation):
+    from completion_hook import operation_binding
+    validate_worker_followup_binding(binding)
+    collection = operation['plan']['usage_collection']
+    if (operation.get('state') not in ('bound', 'released') or operation['plan'].get('agent') != 'codex' or
+            any(binding[k] != operation[k] for k in ('request_id', 'task_id', 'dispatch_id', 'run_id')) or
+            binding['project'] != operation['plan']['project'] or binding['project'] != str(data['project']) or
+            binding['source_path'] != str(data['path']) or binding['session_id'] != data['meta']['id'] or
+            any(binding[k] != collection[k] for k in ('actor_id', 'role'))):
+        raise ValueError('worker_followup_operation_changed')
+    targets = [a for a in data['assignments'] if a['task_id'] == binding['task_id'] and a['dispatch_id'] == binding['dispatch_id']]
+    if len(targets) != 1:
+        raise ValueError('worker_followup_assignment_mismatch')
+    target = targets[0]
+    original = next((u for u in data['user_lines'] if u['line'] == target['line']), {})
+    if binding['assignment'] != dict(line=target['line'], sha256=original.get('content_sha256')):
+        raise ValueError('worker_followup_assignment_mismatch')
+    proxy = dict(schema_version=2, request_id=binding['request_id'], actor_id=binding['actor_id'],
+                 task_id=binding['task_id'], role='coordinator', native_turn_id=binding['native_turn_id'],
+                 scope='single_work', messages=binding['messages'])
+    usage = collect_turn(data, proxy)
+    if usage['status'] != 'measured':
+        raise ValueError('worker_followup_message_binding_mismatch')
+    interval = usage['interval']
+    if (target['line'] >= interval['start_line'] or
+            any(target['line'] < a['line'] < interval['end_line'] for a in data['assignments']) or
+            any(interval['start_line'] < m['line'] < binding['messages'][-1]['line'] for m in data['measurements'])):
+        raise ValueError('worker_followup_assignment_mismatch')
+    provenance = dict(assignment=target, message_sha256=original['content_sha256'],
+        operation_id=binding['operation_id'], operation_binding=operation_binding(operation),
+        registered_actor_id=collection['actor_id'], project=binding['project'], source_path=binding['source_path'])
+    usage.update(version=4, scope='worker_followup', role=binding['role'], dispatch_id=binding['dispatch_id'],
+                 actor_id=binding['dispatch_id'], request_binding='explicit_worker_followup', assignment_provenance=provenance)
+    return usage

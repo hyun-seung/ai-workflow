@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import workflow_refresh as wr
@@ -52,6 +53,191 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(ack, self.call('ack', observation=result['observation']))
         self.assertEqual(self.call()['status'], 'acknowledged')
         self.assertEqual((self.state / 'refresh.json').stat().st_mode & 0o777, 0o600)
+
+    def cli(self, *extra, action='check'):
+        command = [sys.executable, wr.__file__, action]
+        for name, value in self.kw.items():
+            command += ['--' + name.replace('_', '-'), str(value)]
+        return subprocess.run(command + list(extra), capture_output=True, text=True,
+                              timeout=10, cwd=self.project)
+
+    def test_prepare_cli_umask_read_ack_replay_and_legacy_bytes(self):
+        self.state.rmdir()
+        self.write('VERSION', '1.2.3\n')
+        mask = os.umask(0o777)
+        try:
+            first = self.cli('--prepare-state', '--version-aware', '--summary')
+        finally:
+            os.umask(mask)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+        result = json.loads(first.stdout)
+        self.assertIsNone(result['release']['applied'])
+        for name in result['read_required']:
+            self.assertTrue((self.root / name).read_bytes())
+        ack = self.cli('--version-aware', '--observation', result['observation'], action='ack')
+        self.assertEqual(ack.returncode, 0, ack.stdout)
+        before = (self.state / 'refresh.json').read_bytes()
+        ordinary = self.cli()
+        prepared = self.cli('--prepare-state')
+        self.assertEqual(ordinary.stdout, prepared.stdout)
+        self.assertEqual(before, (self.state / 'refresh.json').read_bytes())
+        replay = self.cli('--version-aware', '--observation', result['observation'], action='ack')
+        self.assertEqual(ack.stdout, replay.stdout)
+
+    def test_prepare_validation_precedes_creation(self):
+        self.state.rmdir()
+        for extra in ({'consumer': 'bad/private'}, {'task': ''},
+                      {'documents': ['../private.md']}):
+            with self.assertRaises(wr.RefreshError):
+                self.call(prepare_state=True, **extra)
+            self.assertFalse(self.state.exists())
+        with self.assertRaisesRegex(wr.RefreshError, 'invalid_action'):
+            self.call('ack', prepare_state=True)
+        self.assertFalse(self.state.exists())
+
+    def test_state_diagnostics_and_preservation(self):
+        self.ack()
+        before = (self.state / 'refresh.json').read_bytes()
+        cases = [('name', {'state_dir': self.base / 'wrong'}),
+                 ('location', {'state_dir': self.root / 'workflow-refresh'}),
+                 ('location', {'state_dir': self.project / 'workflow-refresh'}),
+                 ('binding', {'consumer': 'foreign'})]
+        for reason, extra in cases:
+            with self.subTest(reason=reason), self.assertRaises(wr.RefreshError) as cm:
+                self.call(prepare_state=True, **extra)
+            self.assertEqual(cm.exception.reason, reason)
+            self.assertEqual(before, (self.state / 'refresh.json').read_bytes())
+        self.state.chmod(0o755)
+        with self.assertRaises(wr.RefreshError) as cm:
+            self.call(prepare_state=True)
+        self.assertEqual(cm.exception.reason, 'mode')
+        self.state.chmod(0o700)
+        with patch.object(wr.os, 'getuid', return_value=os.getuid() + 1):
+            with self.assertRaises(wr.RefreshError) as cm:
+                self.call(prepare_state=True)
+            self.assertEqual(cm.exception.reason, 'owner')
+        sentinel = self.state / 'unrelated'
+        sentinel.write_bytes(b'preserve')
+        with self.assertRaises(wr.RefreshError) as cm:
+            self.call(prepare_state=True)
+        self.assertEqual(cm.exception.reason, 'dedicated')
+        self.assertEqual(sentinel.read_bytes(), b'preserve')
+        self.assertEqual(before, (self.state / 'refresh.json').read_bytes())
+
+    def test_missing_parent_file_symlink_and_parent_mode(self):
+        self.state.rmdir()
+        with self.assertRaises(wr.RefreshError) as cm:
+            self.call()
+        self.assertEqual(cm.exception.reason, 'missing')
+        self.base.chmod(0o755)
+        with self.assertRaises(wr.RefreshError) as cm:
+            self.call(prepare_state=True)
+        self.assertEqual(cm.exception.reason, 'parent')
+        self.base.chmod(0o700)
+        self.state.write_bytes(b'preserve')
+        with self.assertRaises(wr.RefreshError) as cm:
+            self.call(prepare_state=True)
+        self.assertEqual(cm.exception.reason, 'not_directory')
+        self.assertEqual(self.state.read_bytes(), b'preserve')
+        self.state.unlink()
+        self.state.symlink_to(self.project, target_is_directory=True)
+        with self.assertRaises(wr.RefreshError) as cm:
+            self.call(prepare_state=True)
+        self.assertEqual(cm.exception.reason, 'link')
+        self.assertEqual(list(self.project.iterdir()), [])
+
+    def test_bounded_parent_and_leaf_substitution(self):
+        self.state.rmdir()
+        original = os.mkdir
+        moved = self.base.with_name(self.base.name + '-moved')
+        def redirect(name, mode=0o777, *, dir_fd=None):
+            original(name, mode, dir_fd=dir_fd)
+            self.base.rename(moved)
+            self.base.symlink_to(moved, target_is_directory=True)
+        try:
+            with patch.object(wr.os, 'mkdir', side_effect=redirect):
+                with self.assertRaises(wr.RefreshError) as cm:
+                    self.call(prepare_state=True)
+            self.assertEqual(cm.exception.reason, 'redirected')
+            self.assertEqual(list((moved / 'workflow-refresh').iterdir()), [])
+        finally:
+            if self.base.is_symlink():
+                self.base.unlink()
+                moved.rename(self.base)
+        original_open = os.open
+        sentinel = self.base / 'sentinel'
+        sentinel.mkdir(mode=0o700)
+        def leaf_redirect(path, flags, *args, **kwargs):
+            if path == 'workflow-refresh' and kwargs.get('dir_fd') is not None:
+                self.state.rename(self.base / 'saved-state')
+                self.state.symlink_to(sentinel, target_is_directory=True)
+            return original_open(path, flags, *args, **kwargs)
+        with patch.object(wr.os, 'open', side_effect=leaf_redirect):
+            with self.assertRaises(wr.RefreshError):
+                self.call(prepare_state=True)
+        self.assertEqual(list(sentinel.iterdir()), [])
+
+    def test_failure_cli_privacy_version_current_only(self):
+        self.state.rmdir()
+        for content, status in [('2.3.4\n', 'readable'), ('PRIVATE-SECRET', 'malformed'),
+                                (None, 'missing')]:
+            if content is None:
+                (self.root / 'VERSION').unlink()
+            else:
+                self.write('VERSION', content)
+            result = self.cli('--version-aware', '--summary')
+            self.assertEqual(result.returncode, 2)
+            value = json.loads(result.stdout)
+            self.assertEqual(value['reason'], 'missing')
+            self.assertEqual(value['release']['current']['status'], status)
+            self.assertIsNone(value['release']['applied'])
+            self.assertNotIn('sha256', result.stdout)
+            self.assertNotIn(str(self.base), result.stdout + result.stderr)
+            self.assertFalse(self.state.exists())
+        for extra in [('--private-secret=value',), ('--version-aware=PRIVATE-SECRET',),
+                      ('--consumer',), ('--action=PRIVATE-SECRET',)]:
+            result = self.cli(*extra)
+            self.assertEqual(json.loads(result.stdout), {'error': 'invalid_arguments'})
+            self.assertEqual(result.stderr, '')
+
+    def test_real_cli_failure_matrix_and_exact_legacy_encoding(self):
+        import hashlib
+        result = self.cli()
+        self.assertEqual(result.returncode, 0)
+        state = json.loads((self.state / 'refresh.json').read_bytes())
+        record = state['tasks']['task-1']
+        expected_token = hashlib.sha256(json.dumps(
+            {'binding': state['binding'], 'task': 'task-1', 'documents': record['detected']},
+            sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        expected = {'status': 'read_required', 'first_use': True,
+                    'documents': {p: 'new' for p in sorted(wr.CORE)},
+                    'read_required': sorted(wr.CORE), 'observation': expected_token,
+                    'current_observation': expected_token}
+        self.assertEqual(result.stdout, json.dumps(expected, sort_keys=True) + '\n')
+        before = (self.state / 'refresh.json').read_bytes()
+        self.assertEqual(before, (json.dumps(state, ensure_ascii=False, indent=2,
+                                            allow_nan=False) + '\n').encode())
+        for options, reason in [(('--consumer', 'foreign'), 'binding'),
+                                (('--state-dir', str(self.base / 'wrong')), 'name'),
+                                (('--state-dir', str(self.root / 'workflow-refresh')), 'location')]:
+            failure = self.cli('--prepare-state', *options)
+            self.assertEqual(failure.returncode, 2)
+            self.assertEqual(json.loads(failure.stdout)['reason'], reason)
+            self.assertNotIn(str(self.base), failure.stdout + failure.stderr)
+            self.assertEqual(before, (self.state / 'refresh.json').read_bytes())
+        self.state.chmod(0o755)
+        self.assertEqual(json.loads(self.cli('--prepare-state').stdout)['reason'], 'mode')
+        self.state.chmod(0o700)
+        for mode in (0o644, 0o600):
+            path = self.state / 'refresh.json'
+            path.chmod(mode)
+            if mode == 0o600:
+                path.write_bytes(b'INVALID-PRIVATE-STATE')
+            failure = self.cli('--prepare-state')
+            self.assertEqual(json.loads(failure.stdout)['reason'], 'state_file')
+            self.assertNotIn('INVALID-PRIVATE-STATE', failure.stdout + failure.stderr)
+        path.write_bytes(before)
 
     def test_restart_selection_freeze_defer_next_task(self):
         self.ack(documents=['roles/backend.md'])

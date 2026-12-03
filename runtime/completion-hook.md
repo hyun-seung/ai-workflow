@@ -93,3 +93,5 @@ config의 기존 검증(기존 DB의 읽기 전용 열기 포함) 뒤 검증된 
 관찰 부재는 미호출의 증거가 아니다. 프로세스 시작·Python/import/인자 처리 실패, 유효하지 않거나 읽을 수 없는 config, 관찰 저장 전 중단·IO 실패·잠금 충돌·capacity는 기록되지 않을 수 있다. config 검증 실패에는 fallback 경로나 환경 값으로 저장 위치를 고르지 않는다. 이전 missing 및 미귀속 영수증을 소급 기록하거나 이번 배정에 연결하지 않으며 과거 원인은 `undetermined`로 남긴다.
 
 `test_completion_diagnostics.py`는 TemporaryDirectory의 일반 합성 입력과 CLI로 기존 바이트 보존·완전한 이벤트 재구성·부분 프레임 거부·v1/v2 공존·중복/한도/권한/스키마·개인정보·읽기 전용·수집 호환성을 검사한다. 더 이상 쓰지 않는 임시 파일/replace 경합 시험과 과거 실패·통과 증거는 별도 기록에 보존하며 이번 저장 방식의 검증으로 재실행하지 않는다. 정적 검사로 정상 기록 경로에 replace/rename/unlink/truncate가 없음을 확인한다. 합성 테스트는 OS의 실제 torn write나 런타임 Stop 전달 성공 증명이 아니다.
+
+A saved structurally valid measured v1 receipt may reselect its original interval during replay after later append; source counters/context and original operation still revalidate. Failed/unavailable history is not promoted. Automatic followup binding is unsupported; use explicit finite manifest selections. Saved replay does not prove current native exit.

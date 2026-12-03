@@ -387,3 +387,21 @@ test('conflicting total reason clearly stays unavailable rather than reference/e
   assert.equal(row.kind,'unavailable');assert.deepEqual(coverageCounts([row]),{measured:0,excluded:0,unavailable:1});
   assert.equal(coverageReason(row),'합계 불일치 · 유효한 측정값 미확인 · 요청 합계에 더하지 않음');assert.doesNotMatch(coverageReason(row),/집계 제외|참고값/);
 });
+
+test('legacy original and worker followups union without losing or doubling original', () => {
+  const {usageUnits,usageSummary}=require('../scripts/trace_web/app.js');
+  const values=(i,o)=>({input_tokens:i,output_tokens:o,cached_input_tokens:null,reasoning_output_tokens:null,total_tokens:i+o});
+  const original={version:1,status:'measured',scope:'dispatch',task_attributed:true,request_id:'r',role:'backend',task_id:'task',dispatch_id:'dispatch',actor_id:'dispatch',session_id:'s',source:'codex.token_count.cumulative_delta.v1',measurement_key:'codex.session:s:turn:first',measurements:values(100,20),issues:[],interval:{native_turn_id:'first',start_line:2,assignment_line:4,end_line:6,started_at:null,finished_at:null},baseline:{line:null,time:null,values:{input_tokens:0,output_tokens:0,cached_input_tokens:0,reasoning_output_tokens:0,total_tokens:0},method:'zero_reconciled_with_first_usage'},final:{line:5,time:null,values:values(100,20)},increments:[{line:5,time:null,values:values(100,20)}],request_binding:'explicit'};
+  const provenance={assignment:{line:4,context_line:3,orca_session_id:'native',task_id:'task',dispatch_id:'dispatch'},message_sha256:'a'.repeat(64),operation_id:'operation',registered_actor_id:'owner',project:'/synthetic',source_path:'/synthetic/source',operation_binding:{request_id:'r',task_id:'task',dispatch_id:'dispatch',run_id:'run',plan:{agent:'codex',project:'/synthetic',usage_collection:{actor_id:'owner',role:'backend'}}}};
+  const follow=(turn,start,base,final)=>({...structuredClone(original),version:4,scope:'worker_followup',request_binding:'explicit_worker_followup',measurement_key:`codex.session:s:turn:${turn}`,interval:{native_turn_id:turn,start_line:start,binding_line:start+2,end_line:start+4,started_at:null,finished_at:null},baseline:{line:start-2,time:null,values:values(...base),method:'prior_turn_counter'},final:{line:start+3,time:null,values:values(...final)},measurements:values(final[0]-base[0],final[1]-base[1]),increments:[{line:start+3,time:null,values:values(final[0]-base[0],final[1]-base[1])}],message_bindings:[{line:start+2,sha256:'b'.repeat(64)}],assignment_provenance:provenance});
+  const actor={id:'owner',request_id:'r',role:'backend',usage:original};
+  const event=u=>({id:u.measurement_key,actor_id:'owner',kind:'usage',detail:{usage:u,task_title:'work'}});
+  const bundle={actors:[actor],events:[event(follow('later',7,[100,20],[160,30]))]};
+  assert.equal(usageSummary(usageUnits(bundle,[actor])).total,190);
+  bundle.events.push(event(follow('second',12,[160,30],[190,40])));
+  assert.equal(usageSummary(usageUnits(bundle,[actor])).total,230);
+  bundle.events.push(event(original));
+  assert.equal(usageSummary(usageUnits(bundle,[actor])).total,230);
+  const bad=structuredClone(bundle);bad.actors[0].usage.measurements.total_tokens=999;
+  assert.equal(usageSummary(usageUnits(bad,bad.actors)).total,110);
+});

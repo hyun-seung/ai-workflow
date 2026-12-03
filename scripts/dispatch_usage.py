@@ -10,7 +10,7 @@ PRIMARY = ('input_tokens', 'output_tokens')
 
 
 def collect(session_id, target, assignments, boundaries, measurements, user_lines,
-            request_id=None, role=None, inherited=False):
+            request_id=None, role=None, inherited=False, *, selected_interval=None):
     result = dict(version=1, status='unavailable', scope='dispatch', task_attributed=False,
                   request_id=request_id, role=role, task_id=target['task_id'],
                   dispatch_id=target['dispatch_id'], actor_id=target['dispatch_id'], session_id=session_id,
@@ -56,8 +56,14 @@ def collect(session_id, target, assignments, boundaries, measurements, user_line
            and (message['line'] != target['line'] or message['turn_id'] is not None)
            for message in user_lines):
         return stop('unbound_user_message')
+    if selected_interval is not None:
+        validate_selected_interval(selected_interval)
+        actual = dict(native_turn_id=start['turn_id'], start_line=start['line'],
+                      assignment_line=target['line'], end_line=terminal['line'])
+        if selected_interval != actual:
+            return stop('selected_original_interval_mismatch')
     next_assignment = next((a for a in assignments if a['line'] > target['line']), None)
-    for b in boundaries:
+    for b in boundaries if selected_interval is None else []:
         if b['kind'] == 'task_started' and b['line'] > terminal['line']:
             if next_assignment is None:
                 return stop('unbound_followup_turn')
@@ -151,3 +157,15 @@ def measure_window(result, session_id, start, terminal, binding_line, boundaries
                   final=dict(line=current[-1]['line'], time=current[-1]['time'], values=previous),
                   request_binding=binding_method)
     return result
+
+
+def validate_selected_interval(value):
+    from native_record import identifier
+    if not isinstance(value, dict) or set(value) != {'native_turn_id', 'start_line', 'assignment_line', 'end_line'}:
+        raise ValueError('invalid_selected_original_interval')
+    identifier(value['native_turn_id'])
+    if any(type(value[k]) is not int or not 1 <= value[k] <= 2**53-1
+           for k in ('start_line', 'assignment_line', 'end_line')):
+        raise ValueError('invalid_selected_original_interval')
+    if not value['start_line'] < value['assignment_line'] < value['end_line']:
+        raise ValueError('invalid_selected_original_interval')

@@ -46,6 +46,23 @@ class DispatchUsageTests(unittest.TestCase):
         return [boundary('task_started', 'turn_two'), context(), assigned('task_two', 'ctx_two'),
                 count((300, 50, 200, 10), (200, 30, 130, 5)), boundary('task_complete', 'turn_two')]
 
+    def test_selected_original_stable_after_unbound_append_and_strict_default(self):
+        first = self.inspect()['dispatch_usage']
+        interval = {k:first['interval'][k] for k in ('native_turn_id','start_line','assignment_line','end_line')}
+        self.rows += [boundary('task_started','later'),context(),event('response_item',dict(type='message',role='user',content=[])),count((160,30,100,7),(60,10,30,2)),boundary('task_complete','later')]
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'],['unbound_followup_turn'])
+        self.assertEqual(self.inspect(selected_interval=interval)['dispatch_usage'],first)
+        self.rows[4]=count((101,20,70,5))
+        self.assertNotEqual(self.inspect(selected_interval=interval)['dispatch_usage'],first)
+
+    def test_saved_hook_original_reinspection_after_append(self):
+        from completion_hook import verify_saved_measurement
+        saved=self.inspect()
+        self.rows += [boundary('task_started','later'),context(),event('response_item',dict(type='message',role='user',content=[])),count((160,30,100,7),(60,10,30,2)),boundary('task_complete','later')]
+        self.inspect()
+        op=dict(request_id='request_example',task_id='task_example',dispatch_id='ctx_example',plan=dict(usage_collection=dict(role='backend')))
+        verify_saved_measurement(dict(project=str(self.root)),dict(transcript_path=str(self.source),session_id='session_example',turn_id='turn_one'),op,saved)
+
     def test_fresh_closed_assignment_and_explicit_request_binding(self):
         record = self.inspect(); value = record['dispatch_usage']
         self.assertEqual(value['measurements']['total_tokens'], 120)

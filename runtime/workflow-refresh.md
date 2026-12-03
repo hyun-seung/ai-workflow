@@ -2,7 +2,7 @@
 
 현재 AI는 **새 논리 작업** 시작 시 명시한 공통 checkout의 실제 내용과 필요한 선택 문서만 `scripts/workflow_refresh.py check`로 확인한다. 같은 목표의 후속 질문·재시작에는 같은 consumer/task와 저장된 선택을 재사용한다. consumer는 대화별로 구분한 호출자 선언 ID이며 인증 수단이 아니다. 새 작업에는 새 task ID를 사용한다. 사용자가 반복 라우팅 프롬프트를 붙일 필요는 없다.
 
-최소 경로는 다음과 같다. 대상 프로젝트 cwd를 유지하고 공통 스크립트의 절대 경로를 사용한다. 가상 경로의 `workflow-refresh` 디렉터리는 먼저 Git·공통·대상 프로젝트 밖의 비공개 위치에 소유자 모드 `0700`으로 준비한다. 기존 실행 기록 디렉터리를 재사용하지 않는다.
+최소 경로는 다음과 같다. 대상 프로젝트 cwd를 유지하고 공통 스크립트의 절대 경로를 사용한다. 최초에는 아래 명령에 `--prepare-state`를 추가한다. 명시한 기존 canonical 부모는 현재 사용자 소유의 `0700`이어야 하며 Git·공통·대상 프로젝트 밖의 비공개 위치를 선택한다. 도구는 그 아래 빠진 `workflow-refresh` leaf 하나만 정확한 `0700`으로 만든다. 부모를 추측·재귀 생성하거나 기존 권한·내용을 고치지 않는다. 기존 실행 기록 디렉터리를 재사용하지 않는다.
 
 ```sh
 python3 /example/ai-workflow/scripts/workflow_refresh.py check --version-aware --summary \
@@ -13,13 +13,15 @@ python3 /example/ai-workflow/scripts/workflow_refresh.py check --version-aware -
   --document .agents/skills/ai-role-backend/SKILL.md
 ```
 
+최초 `check --prepare-state --version-aware --summary` 이후에는 위 ordinary check를 사용한다. 기존 유효 디렉터리는 재사용하며 다른 root/project/consumer binding은 이력을 덮어쓰지 않고 거절한다. 필요한 문서를 실제로 읽고 같은 인자로 `ack --version-aware --observation <반환된 정확한 observation>`을 호출한다. `ack --prepare-state`는 거절한다.
+
 core는 `AGENTS.md`, `projects/README.md`, `runtime/routing-brief.md`, `runtime/global-workflow.md`, 이 가이드다. 나머지는 실제 필요한 역할·스킬 문서만 `--document`로 고른다. 전체 역할을 읽거나 디렉터리를 검색하지 않는다. 응답의 `documents`는 `new/unchanged/changed/deleted/missing/unreadable`이며 `first_use`는 이전 읽기 선언 부재다. 첫 사용·변경된 필수 문서는 실제로 읽고, 누락·읽기 실패는 해결하거나 제한을 보고한다. unchanged는 같은 대화의 이전 읽기 선언에만 근거한다.
 
 실제 읽기 후 같은 인자에 `ack --observation <check의 observation>`을 전달한다. 문서 선택을 생략하면 같은 task의 저장 선택을 사용한다. 변경된 선택은 `selection_conflict`이며 새 작업에서 명시적으로 고른다. `check`만으로 읽음·적용됨을 기록하지 않는다. ack는 정확한 관측 집합/해시에 바인딩되고 그 사이 내용이 바뀌면 `stale_observation`으로 거절한다. 읽을 수 없는 문서는 ack할 수 없다. 같은 ack의 재전송은 현재 내용이 같을 때만 성공한다.
 
 이미 ack한 task의 check는 기준을 고정하고 달라진 내용은 `deferred`, `read_required: []`로 다음 작업에 미룬다. 승인·역할 선택·실행 중 snapshot을 갱신하지 않는다. 새 작업에서 필요한 변경 문서를 읽고 ack한다. 기존 footer에는 실제 `확인만/변경 문서 읽음·선언/동일 작업 재사용·변경 유예/미확인`을 짧게 보고한다. 도구의 선언을 이해·승인·별도 역할 실행 증명으로 표현하지 않는다.
 
-Python API는 `refresh(action, root=..., project=..., consumer=..., task=..., state_dir=..., documents=None, observation=None)`이며 실패는 `RefreshError` 코드다. CLI 성공은 JSON/종료 0, 실패는 `{"error":"코드"}`/종료 2다. 비공개 `refresh.json`의 v1 스키마는 `{"schema":1,"binding":{"root":"정규 실제 경로","project":"정규 실제 경로","consumer":"대화 ID"},"tasks":{"작업 ID":{"selection":["상대 문서.md"],"detected":{"상대 문서.md":{"status":"readable","sha256":"64자리"}},"acknowledged":null}}}`다. 예시 selection은 축약했으며 실제로 core를 모두 포함한다. ack 후 acknowledged는 binding/task/detected의 SHA256 토큰이다. detected와 읽기 선언을 별도로 유지하며 다른 root/project/consumer 상태는 거절한다. 손상·누락은 읽음으로 취급하지 않는다.
+Python API는 `refresh(action, root=..., project=..., consumer=..., task=..., state_dir=..., documents=None, observation=None, version_aware=False, prepare_state=False)`이며 실패는 문자열 코드가 유지된 `RefreshError`이며 선택적 `reason`/`hint` 속성을 제공한다. CLI 성공은 JSON/종료 0, 실패는 `{"error":"코드"}`에 고정 `reason`/`hint`가 추가될 수 있으며 종료 2다. 비공개 `refresh.json`의 v1 스키마는 `{"schema":1,"binding":{"root":"정규 실제 경로","project":"정규 실제 경로","consumer":"대화 ID"},"tasks":{"작업 ID":{"selection":["상대 문서.md"],"detected":{"상대 문서.md":{"status":"readable","sha256":"64자리"}},"acknowledged":null}}}`다. 예시 selection은 축약했으며 실제로 core를 모두 포함한다. ack 후 acknowledged는 binding/task/detected의 SHA256 토큰이다. detected와 읽기 선언을 별도로 유지하며 다른 root/project/consumer 상태는 거절한다. 손상·누락은 읽음으로 취급하지 않는다.
 
 한도는 선택 core 포함 32개, 문서 256 KiB, 전체 읽기 예약량 1 MiB, JSON 256 KiB·깊이 12, 최대 64 task와 저장 직렬화 128 KiB다. 한도 도달 시 실패하며 자동 삭제·이력 초기화는 없다. canonical 상대 `.md`만 허용하고 symlink·hardlink·특수 파일을 거절한다. 전용 디렉터리에는 `refresh.json`/`refresh.lock`만 허용하며 기존 locked/atomic IO로 소유자 `0600` 파일을 저장한다. 협력 호출의 쓰기는 비차단 잠금으로 직렬화한다. 동일 사용자에 의한 악의적 부모 경로 교체나 여러 문서의 동시 변경을 완전히 막는 보안 경계는 아니며, 관측은 파일별 시점 확인이다. 수정 후 원상복구된 중간 이력도 검출하지 않는다.
 
@@ -52,3 +54,12 @@ footer의 버전은 설치된 최신 이름이 아니라 **그 작업이 확인�
 | 다른 checkout·오래 열린 대화 | 해당 환경이 실제 참조하는 공통 root와 현재 관측을 확인한다. GitHub push는 다른 clone의 pull이나 기존 대화의 새 지침 읽기를 대신하지 않는다. 진행 중 승인·snapshot은 보존한다. |
 
 진단은 해당 대화의 root/consumer/task와 기존 상태를 대상으로 좁힌다. 먼저 `workflow_version.py --root <명시한 공통 checkout>`의 로컬 관측과 기존 refresh 결과를 구분한다. 새 작업의 준비가 필요하면 위 최소 명령에 `--version-aware --summary`를 쓰고 실제 읽기 뒤 ack한다. 매 메시지 조회·전체 역할 재로딩·별도 진단 모델 호출은 추가하지 않는다. 이 표는 가능한 원인과 대응이며, 특정 다른 앱/대화의 실제 연결 검증 결과는 아니다.
+
+
+## 상태 준비 실패의 진단
+
+실패의 `reason`은 `missing`(첫 check에만 명시적 준비), `name`(정확한 workflow-refresh leaf), `location`(공통/프로젝트 밖), `parent`(기존 canonical owner-private 0700 부모), `owner`, `mode`(기존 leaf 0700), `not_directory`, `link`, `redirected`(경로 교체), `dedicated`(refresh.json/refresh.lock 외 파일), `binding`(원래 root/project/consumer), `state_file`(파일 형식·단일 링크·소유자·0600·크기·JSON), `path`(접근 경로)로 구분한다. 기존 error 코드 unsafe_state_directory/unsafe_path/invalid_directory/state_directory_not_dedicated/invalid_or_foreign_state 등은 유지한다. 고정 hint를 따라 해당 조건을 확인하고 이력을 보존한다. 기존 폴더를 재귀 chmod하거나 기록을 삭제하거나 숫자 표시를 위해 consumer/task를 바꾸지 않는다. 잘못된 CLI 인자는 값이나 원문 없이 invalid_arguments를 반환한다.
+
+잘 파싱된 `check --version-aware` 실패도 명시 root의 VERSION만 독립 관측하여 release.current를 제공할 수 있다. release.applied는 null이며 준비·문서 읽기·ack 성공을 뜻하지 않는다. summary는 해시를 생략한다. VERSION 누락·접근 불가·문법 오류는 그대로 표시하고 root 추측·프로젝트 버전 대체는 없다. 성공 무옵션 출력·기존 상태/토큰 bytes는 유지한다.
+
+생성은 descriptor-relative nofollow mkdir 및 경로 구성 요소의 inode 재확인으로 제한한다. 실패 후 이름을 unlink하거나 권한을 수리하지 않으므로 생성 도중 교체가 감지되면 빈 leaf가 남을 수 있다. 준비 호출은 제한적 umask를 임시 적용하고 즉시 복원하며, mkdir에만 umask 0을 적용해 새 leaf 0700을 보장한다. umask는 프로세스 전역이므로 임베딩 호출은 다른 스레드의 파일 생성과 직렬화해야 한다. 기존 locked/atomic 저장 경로와 한도는 유지되며 동일 사용자에 의한 악의적 동시 교체를 완전히 차단하는 보안 증명은 아니다.

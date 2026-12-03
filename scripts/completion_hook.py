@@ -149,9 +149,16 @@ def pin_operation(old, binding, operation_id, operation, receipt_path, project):
 def verify_saved_measurement(config, event, operation, saved, current=None):
     collection = operation['plan']['usage_collection']
     if current is None:
+        from trace_usage import validate_usage
+        validate_usage(saved['dispatch_usage'])
+        u = saved['dispatch_usage']
+        if u['version'] != 1 or u['interval']['native_turn_id'] != event['turn_id']:
+            raise ValueError('hook_measurement_changed')
+        selected = {k: u['interval'][k] for k in
+                    ('native_turn_id', 'start_line', 'assignment_line', 'end_line')}
         current = inspect_session(config['project'], event['transcript_path'], event['session_id'],
                                   operation['task_id'], operation['dispatch_id'],
-                                  request_id=operation['request_id'], role=collection['role'])
+                                  request_id=operation['request_id'], role=collection['role'], selected_interval=selected)
     if current['dispatch_usage'] != saved['dispatch_usage']:
         raise ValueError('hook_measurement_changed')
     interval = saved['dispatch_usage']['interval']
@@ -245,9 +252,17 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None):
                 matches = []
                 for operation_id, operation in operations:
                     collection = operation['plan']['usage_collection']
+                    selection = None
+                    if old and isinstance(old.get('snapshot'), dict):
+                        from trace_usage import validate_usage
+                        saved_usage = old['snapshot'].get('dispatch_usage')
+                        validate_usage(saved_usage)
+                        if saved_usage['version'] != 1 or saved_usage['interval']['native_turn_id'] != event['turn_id']:
+                            raise ValueError('hook_measurement_changed')
+                        selection = {k:saved_usage['interval'][k] for k in ('native_turn_id','start_line','assignment_line','end_line')}
                     record = inspect_session(project, event['transcript_path'], event['session_id'],
                                              operation['task_id'], operation['dispatch_id'],
-                                             request_id=operation['request_id'], role=collection['role'])
+                                             request_id=operation['request_id'], role=collection['role'], selected_interval=selection)
                     usage = record['dispatch_usage']
                     if (usage.get('interval') or {}).get('native_turn_id') == event['turn_id'] and usage['status'] == 'measured':
                         matches.append((operation_id, operation, record))

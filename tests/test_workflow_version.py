@@ -1,4 +1,5 @@
 """Finite release-file and explicit local CLI contracts."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,15 @@ class VersionTests(unittest.TestCase):
 
     def test_actual_authority(self):
         root = Path(__file__).resolve().parents[1]
-        self.assertEqual(wv.observe_version(root)['version'], '0.0.1')
+        raw = (root / 'VERSION').read_bytes()
+        # The explicit release file is authoritative across future releases.
+        # Read it independently rather than using the observer/parser as an oracle.
+        self.assertRegex(raw, rb'\A(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\n?\Z')
+        expected_version = raw.decode('ascii').removesuffix('\n')
+        observed = wv.observe_version(root)
+        self.assertEqual(observed, {'status': 'readable', 'version': expected_version,
+                                    'sha256': hashlib.sha256(raw).hexdigest()})
+        self.assertTrue(wv.valid_observation(observed))
 
     def test_normal_syntax_and_exact_bytes(self):
         for raw in (b'0.0.1', b'12.3.4\n'):

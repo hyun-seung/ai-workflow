@@ -266,5 +266,231 @@ class CollectionTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.run_collect()
         self.assertEqual(before,self.data())
 
+    def followup_fixture(self):
+        worker = self.worker_fixture()
+        self.manifest['coordinator_turns'] = []
+        self.store.import_bundle(dict(schema_version=1,requests=[],events=[],collections=[],actors=[dict(id='followup-worker',request_id='sample-request',role='backend',parent_id='sample-coordinator',environment='orca',provider='example',source='manual',source_id='followup-worker',completeness='partial')]))
+        self.ledger['operations']['operation']['plan']['usage_collection']['actor_id']='followup-worker'
+        self.save('ledger.json',self.ledger)
+        original = dict(schema_version=1, kind='original_interval', interval=dict(native_turn_id='turn_one', start_line=2, assignment_line=4, end_line=6))
+        self.save('original.json', original)
+        entry = self.manifest['worker_sources'][0]
+        entry['expected'] = dict(model='example-model',effort='low',reviewer='auto_review')
+        entry['selection_file'] = str(self.inputs/'original.json')
+        rows = [json.loads(line) for line in worker.read_text().splitlines()]
+        for turn, total, last in [('later', (160,30,100,7), (60,10,30,2)), ('second', (190,40,120,9), (30,10,20,2)), ('unrelated', (200,45,125,10), (10,5,5,1))]:
+            content = [dict(type='input_text', text='FOLLOWUP_RAW_SENTINEL')]
+            rows += [boundary('task_started',turn), context(), event('response_item', dict(type='message',role='user',content=content)), count(total,last), boundary('task_complete',turn)]
+            if turn != 'unrelated':
+                binding = dict(schema_version=1,kind='worker_followup',scope='single_work',request_id='sample-request',operation_id='operation',
+                    task_id='task_example',dispatch_id='ctx_example',run_id='run_example',actor_id='followup-worker',role='backend',project=str(self.project),
+                    source_path=str(worker),session_id='worker_session',native_turn_id=turn,
+                    assignment=dict(line=4,sha256=hashlib.sha256(json.dumps(rows[3]['payload']['content'],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()),
+                    messages=[dict(line=len(rows)-2,sha256=hashlib.sha256(json.dumps(content,sort_keys=True,separators=(',',':')).encode()).hexdigest())])
+                self.save(turn+'.json',binding)
+                self.manifest['worker_sources'].append(dict(entry,selection_file=str(self.inputs/(turn+'.json'))))
+        worker.write_text(''.join(json.dumps(r)+'\n' for r in rows)); self.save_manifest()
+        native = snapshot()
+        launch = native['result']['worker']['startOptions']['launch']
+        launch['requested'].update(model='example-model',effort='low')
+        launch['effective'] = dict(launch['requested'])
+        self.native.return_value = native
+        return worker
+
+    def test_selected_original_two_followups_gaps_replay_restore(self):
+        worker = self.followup_fixture()
+        result = self.run_collect()
+        self.assertEqual(len(result['measurement_keys']),3)
+        self.assertEqual(result['unmeasured_turns'], [dict(source_index=0,native_turn_id='unrelated',start_line=17,end_line=21,reason='unselected_closed_turn',task_attributed=False)])
+        usage = [e['detail']['usage'] for e in self.data()['events'] if e['kind']=='usage']
+        self.assertEqual(sum(u['measurements']['total_tokens'] for u in usage),230)
+        before = self.data(); files = {p:p.read_bytes() for p in self.out.glob('batch.worker.*.json')}
+        self.assertEqual(result,self.run_collect()); self.assertEqual(before,self.data())
+        self.assertTrue(all(p.read_bytes()==b for p,b in files.items()))
+        self.assertNotIn('FOLLOWUP_RAW_SENTINEL',''.join(p.read_text() for p in self.out.glob('*.json')))
+        self.store.db.execute("DELETE FROM collections");self.store.db.execute("DELETE FROM records WHERE kind='event' AND json_extract(body,'$.source') LIKE 'trace.%'");self.store.db.commit()
+        self.assertEqual(result,self.run_collect())
+        self.assertEqual(len([e for e in self.data()['events'] if e['kind']=='usage']),3)
+
+    def test_selected_binding_mutation_and_late_native_fail_atomically(self):
+        self.followup_fixture(); before = self.data()
+        binding = json.loads((self.inputs/'later.json').read_text()); binding['messages'][0]['sha256']='0'*64
+        self.save('later.json',binding)
+        with self.assertRaises(ValueError): self.run_collect()
+        self.assertEqual(before,self.data())
+
+    def test_followup_legacy_union_both_orders_recovery_and_conflicts(self):
+        self.followup_fixture()
+        self.ledger['operations']['operation']['plan']['usage_collection']['actor_id']='followup-worker'
+        self.save('ledger.json',self.ledger)
+        self.run_collect()
+        from completion_recovery import coordinator_coverage
+        operations = {'operation':dict(operation=self.ledger['operations']['operation'],ready=True)}
+        self.assertEqual(coordinator_coverage(self.store,{'sample-request'},operations),(0,[]))
+        records = [json.loads(p.read_text()) for p in sorted(self.out.glob('batch.worker.*.json'))]
+        original = records[0]['dispatch_usage']
+        from trace_usage import validate_owner_legacy, validate_usage
+        for record in records[1:]: validate_owner_legacy(original,record['dispatch_usage'])
+        for change in ('role','operation_binding'):
+            bad = copy.deepcopy(records[1]['dispatch_usage'])
+            if change == 'role': bad['role']='coordinator'
+            else: bad['assignment_provenance']['operation_binding']['run_id']='wrong'
+            if change == 'role':
+                with self.assertRaises(ValueError):validate_usage(bad)
+        actor = next(a for a in self.data()['actors'] if a['id']=='followup-worker')
+        actor['usage']=original
+        for original_event in (False, True):
+            for reverse in (False,True):
+                for turns in (1,2):
+                    label=str(original_event)+str(reverse)+str(turns)
+                    db = Store(self.inputs/('legacy'+label+'.sqlite3'))
+                    try:
+                        base=load_bundle(Path(__file__).parent/'fixtures/traces/sample.json')
+                        base['actors'].append(actor)
+                        selected=sorted(self.out.glob('batch.worker.*.json'))[:turns+1]
+                        if not original_event:selected=selected[1:]
+                        events=[];collections=[]
+                        for filename in selected:
+                            key=json.loads(filename.read_text())['dispatch_usage']['measurement_key']
+                            events += [e for e in self.data()['events'] if e.get('source')=='trace.native-usage' and e['source_id']==key]
+                        base['events'] += list(reversed(events)) if reverse else events
+                        db.import_bundle(base);db.import_bundle(base)
+                        measured=sum(e['detail']['usage']['measurements']['total_tokens'] for e in db.request('sample-request')['events'] if e['kind']=='usage')
+                        self.assertEqual(measured+(0 if original_event else 120),190 if turns==1 else 230)
+                        restored=Store(self.inputs/('restored'+label+'.sqlite3'))
+                        try:
+                            data=db.request('sample-request');bundle=dict(schema_version=1,**{k:data[k] for k in ('requests','actors','events','collections')})
+                            restored.import_bundle(bundle);restored.import_bundle(bundle)
+                            self.assertEqual(restored.request('sample-request')['actors'],data['actors'])
+                        finally:restored.close()
+                    finally:db.close()
+
+    def test_selected_cli_fake_native_and_safe_error(self):
+        self.followup_fixture()
+        import subprocess
+        fake=self.root/'fake-native'
+        fake.write_text('#!'+sys.executable+'\nimport json\nprint('+repr(json.dumps(self.native.return_value))+')\n')
+        fake.chmod(0o700)
+        args=[sys.executable,str(Path(collector.__file__)), '--manifest',str(self.inputs/'manifest.json'),'--directory',str(self.out),'--orca-cli',str(fake)]
+        result=subprocess.run(args,capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)['measurement_keys']),3)
+        fake.write_text('#!'+sys.executable+'\nprint("RAW_NATIVE_SENTINEL")\n');fake.chmod(0o700)
+        bad=subprocess.run(args,capture_output=True,text=True)
+        self.assertEqual(bad.returncode,2);self.assertNotIn('RAW_NATIVE_SENTINEL',bad.stdout+bad.stderr)
+
+    def test_append_gaps_are_current_separate_immutable_records(self):
+        worker=self.followup_fixture(); first=self.run_collect()
+        before=self.data(); evidence={p:p.read_bytes() for p in self.out.glob('batch.worker.*.json')}
+        gap=Path(first['gap_observation']['path']);old=gap.read_bytes()
+        with worker.open('a') as stream:
+            for row in [boundary('task_started','unbound_open'),context()]:stream.write(json.dumps(row)+'\n')
+        current=self.run_collect()
+        self.assertEqual(len(current['unmeasured_turns']),2)
+        self.assertEqual(current['unmeasured_turns'][-1]['reason'],'unselected_open_turn')
+        self.assertNotEqual(current['gap_observation'],first['gap_observation'])
+        self.assertEqual(gap.read_bytes(),old);self.assertEqual(before,self.data())
+        self.assertTrue(all(p.read_bytes()==b for p,b in evidence.items()))
+
+    def test_gap_limit_and_native_recheck_rollback(self):
+        worker=self.followup_fixture();before=self.data()
+        with worker.open('a') as stream:
+            for n in range(1001):stream.write(json.dumps(boundary('task_started','gap_'+str(n)))+'\n')
+        with self.assertRaisesRegex(ValueError,'gap_observation_limit_exceeded'):self.run_collect()
+        self.assertEqual(before,self.data())
+
+    def test_selected_late_input_and_native_mutations_rollback(self):
+        self.followup_fixture();before=self.data();calls=0
+        original=collector.Store.import_bundle
+        def mutate(store,bundle):
+            if store.path==self.db:
+                p=self.inputs/'later.json';p.write_text(p.read_text()+' ')
+            return original(store,bundle)
+        with patch.object(collector.Store,'import_bundle',mutate):
+            with self.assertRaises(Exception):self.run_collect()
+        self.assertEqual(before,self.data())
+
+    def test_followup_all_messages_before_measurement_and_routing(self):
+        worker=self.followup_fixture()
+        self.manifest['worker_sources']=self.manifest['worker_sources'][:2]
+        binding=json.loads((self.inputs/'later.json').read_text())
+        rows=[json.loads(v) for v in worker.read_text().splitlines()]
+        message=copy.deepcopy(rows[8]);message['payload']['internal_chat_message_metadata_passthrough']=dict(turn_id='later')
+        rows.insert(9,message)
+        binding['messages'].append(dict(line=10,sha256=binding['messages'][0]['sha256']))
+        self.save('later.json',binding);self.save_manifest()
+        worker.write_text(''.join(json.dumps(v)+'\n' for v in rows))
+        self.assertEqual(len(self.run_collect()['measurement_keys']),2)
+        old=self.data()
+        binding['messages'].pop();self.save('later.json',binding)
+        with self.assertRaises(ValueError):self.run_collect()
+        self.assertEqual(old,self.data())
+
+    def test_gap_size_bound_and_boundary_reasons(self):
+        from native_record import read_session
+        worker=self.followup_fixture()
+        data=read_session(self.project,worker,'worker_session')
+        oversized={}
+        for n in range(20):
+            d=dict(data,path=Path('/'+str(n)+'/'+'a'*4000))
+            oversized[(str(d['path']),'worker_session')]=d
+        self.out.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError,'gap_observation_size_exceeded'):
+            collector.gap_observation(self.manifest,dict(manifest_sha256='a'*64),oversized,[],self.out,self.project)
+        data=dict(data,boundaries=[dict(kind='task_started',turn_id='gap',line=2,time=None),dict(kind='turn_aborted',turn_id='gap',line=4,time=None)])
+        result=collector.gap_observation(self.manifest,dict(manifest_sha256='a'*64),{('source','worker_session'):data},[],self.out,self.project)
+        self.assertEqual(result['unmeasured_turns'][0]['reason'],'unselected_aborted_turn')
+        data['boundaries'].append(dict(kind='task_complete',turn_id='gap',line=5,time=None))
+        result=collector.gap_observation(self.manifest,dict(manifest_sha256='a'*64),{('source','worker_session'):data},[],self.out,self.project)
+        self.assertEqual(result['unmeasured_turns'][0]['reason'],'ambiguous_turn_boundaries')
+
+    def test_abbreviated_v1_legacy_keeps_no_followup_compatibility(self):
+        self.followup_fixture();self.run_collect()
+        from trace_usage import validate_owner_legacy
+        original=json.loads((self.out/'batch.worker.0.json').read_text())['dispatch_usage']
+        abbreviated=copy.deepcopy(original)
+        for field in ('increments','request_binding','baseline','final'):abbreviated.pop(field)
+        validate_owner_legacy(abbreviated,original)
+        with self.assertRaises(ValueError):validate_owner_legacy(abbreviated,original,strict_original=True)
+
+    def test_v4_requires_equal_original_in_all_legacy_import_orders(self):
+        self.followup_fixture();self.run_collect()
+        from trace_usage import validate_usage
+        original=json.loads((self.out/'batch.worker.0.json').read_text())['dispatch_usage']
+        different=copy.deepcopy(original)
+        different['baseline'].update(line=1,method='prior_turn_counter')
+        different['baseline']['values'].update(input_tokens=10,output_tokens=4,total_tokens=14)
+        different['final']['values'].update(input_tokens=110,output_tokens=24,total_tokens=134)
+        validate_usage(different)
+        actor=next(a for a in self.data()['actors'] if a['id']=='followup-worker')
+        actor['usage']=different
+        usage_events=[e for e in self.data()['events'] if e['kind']=='usage']
+        first=next(e for e in usage_events if e['detail']['usage']['version']==1)
+        later=next(e for e in usage_events if e['detail']['usage']['version']==4)
+        for order in ('legacy-original-followup','legacy-followup-original','events-legacy'):
+            db=Store(self.inputs/(order+'.sqlite3'))
+            try:
+                base=load_bundle(Path(__file__).parent/'fixtures/traces/sample.json')
+                bare=copy.deepcopy(actor);bare.pop('usage')
+                base['actors'].append(actor if order!='events-legacy' else bare);db.import_bundle(base)
+                event_bundle=lambda items:dict(schema_version=1,requests=[],actors=[],events=items,collections=[])
+                if order=='legacy-original-followup':
+                    db.import_bundle(event_bundle([first]));next_bundle=event_bundle([later])
+                elif order=='legacy-followup-original':
+                    db.import_bundle(event_bundle([later]));next_bundle=event_bundle([first])
+                else:
+                    db.import_bundle(event_bundle([first,later]));next_bundle=dict(schema_version=1,requests=[],actors=[actor],events=[],collections=[])
+                before=db.request('sample-request')
+                with self.assertRaises(ValueError):db.import_bundle(next_bundle)
+                self.assertEqual(before,db.request('sample-request'))
+            finally:db.close()
+
+    def test_saved_worker_recovery_rejects_changed_registered_run(self):
+        self.followup_fixture();self.run_collect()
+        from completion_recovery import coordinator_coverage
+        op=copy.deepcopy(self.ledger['operations']['operation']);op['run_id']='changed'
+        count,errors=coordinator_coverage(self.store,{'sample-request'},{'operation':dict(operation=op,ready=True)})
+        self.assertEqual(count,0);self.assertEqual(len(errors),2)
+
 
 if __name__=='__main__':unittest.main()

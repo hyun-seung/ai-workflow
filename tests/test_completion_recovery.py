@@ -477,4 +477,138 @@ h.collect(h.load_config(sys.argv[2]),json.loads(sys.argv[4]),attempts=1,delay=0)
         result = self.cli('status'); self.assertEqual(result.returncode,2); self.assertEqual(json.loads(result.stdout)['status'],'error')
 
 
+class FollowupRecoveryTests(unittest.TestCase):
+    """Saved synthetic evidence only; do not inherit the collector's test suite."""
+
+    def setUp(self):
+        import test_collect_request_usage as fixtures
+        self.f = fixtures.CollectionTests()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.f.followup_fixture()
+        self.f.run_collect()
+        self.operations = {'operation': dict(
+            operation=self.f.ledger['operations']['operation'], ready=True)}
+        self.followups = self.f.store.db.execute(
+            "SELECT id,body FROM records WHERE kind='event' "
+            "AND json_extract(body,'$.detail.usage.version')=4 ORDER BY id").fetchall()
+        self.assertEqual(len(self.followups), 2)
+        # Exactly one followup must remain: a second v4 can detect the corruption
+        # incidentally through physical/provenance validation.
+        with self.f.store.db:
+            self.f.store.db.execute("DELETE FROM records WHERE kind='event' AND id=?",
+                                    (self.followups[1][0],))
+        self.row = self.followups[0]
+
+    def coverage(self, operations=None, store=None):
+        with patch.object(hook, 'read_session', side_effect=AssertionError('no source reads')), \
+                patch.object(subprocess, 'Popen', side_effect=AssertionError('no native reads')):
+            return recovery.coordinator_coverage(
+                store or self.f.store, {'sample-request'},
+                self.operations if operations is None else operations)
+
+    def replace(self, event):
+        with self.f.store.db:
+            self.f.store.db.execute("UPDATE records SET body=? WHERE kind='event' AND id=?",
+                                    (json.dumps(event), self.row[0]))
+
+    def test_single_disguised_v4_cannot_use_legacy_exclusion(self):
+        event = json.loads(self.row[1])
+        event['detail']['usage'].update(version=1, scope='dispatch')
+        self.replace(event)
+        count, errors = self.coverage()
+        self.assertEqual(count, 0)
+        self.assertEqual([e['event_id'] for e in errors], [self.row[0]])
+
+    def test_independent_and_combined_classification_markers(self):
+        # Retain each possible marker alone, combinations, and none. The latter
+        # still has the followup interval format, so cannot masquerade as v1.
+        for mask in range(8):
+            with self.subTest(retained_markers=mask):
+                event = json.loads(self.row[1]); u = event['detail']['usage']
+                u.update(version=1, scope='dispatch')
+                if not mask & 1: u['request_binding'] = 'explicit'
+                if not mask & 2: u.pop('message_bindings')
+                if not mask & 4: u.pop('assignment_provenance')
+                self.replace(event)
+                self.assertEqual(self.coverage()[0], 0)
+                self.assertTrue(self.coverage()[1])
+        for key, value in [
+                ('version', 1), ('version', 3), ('version', True), ('version', '4'),
+                ('version', None), ('scope', 'dispatch'), ('scope', []),
+                ('role', 'coordinator'), ('request_binding', 'explicit'),
+                ('request_binding', None), ('message_bindings', None),
+                ('assignment_provenance', []), ('request_id', 'another-request')]:
+            with self.subTest(key=key, value=value):
+                event = json.loads(self.row[1]); event['detail']['usage'][key] = value
+                self.replace(event)
+                count, errors = self.coverage()
+                self.assertEqual(count, 0); self.assertTrue(errors)
+
+    def test_valid_one_two_followups_and_restored_database(self):
+        self.assertEqual(self.coverage(), (0, []))
+        with self.f.store.db:
+            self.f.store.db.execute(
+                "INSERT INTO records(kind,id,request_id,body) VALUES ('event',?,'sample-request',?)",
+                self.followups[1])
+        self.assertEqual(self.coverage(), (0, []))
+        from trace_store import Store
+        data = self.f.data()
+        restored = Store(self.f.inputs / 'restored-recovery.sqlite3')
+        self.addCleanup(restored.close)
+        restored.import_bundle(dict(schema_version=1, **{
+            k: data[k] for k in ('requests', 'actors', 'events', 'collections')}))
+        self.assertEqual(self.coverage(store=restored), (0, []))
+
+    def test_saved_operation_registration_owner_and_provenance_errors(self):
+        self.assertTrue(self.coverage(operations={})[1])
+        for key, value in [('ready', False), ('operation', {})]:
+            with self.subTest(registration=key):
+                operations = copy.deepcopy(self.operations)
+                operations['operation'][key] = value
+                self.assertTrue(self.coverage(operations=operations)[1])
+        operations = copy.deepcopy(self.operations)
+        operations['operation']['operation']['run_id'] = 'changed'
+        self.assertTrue(self.coverage(operations=operations)[1])
+        for key, value in [('operation_id', 'missing'), ('registered_actor_id', 'sample-coordinator'),
+                           ('operation_binding', {}), ('assignment', {})]:
+            with self.subTest(provenance=key):
+                event = json.loads(self.row[1])
+                event['detail']['usage']['assignment_provenance'][key] = value
+                self.replace(event)
+                self.assertTrue(self.coverage()[1])
+        event = json.loads(self.row[1]); event['actor_id'] = 'sample-coordinator'
+        self.replace(event)
+        self.assertTrue(self.coverage()[1])
+        self.replace(json.loads(self.row[1]))
+        with self.f.store.db:
+            self.f.store.db.execute("DELETE FROM records WHERE kind='actor' AND id='followup-worker'")
+        self.assertTrue(self.coverage()[1])
+
+    def test_legacy_exclusion_and_coordinator_count_and_errors(self):
+        # Keep a normal v1 original and genuine v2 coordinator alongside v4.
+        data = self.f.data()
+        original = next(e for e in data['events']
+                        if e.get('source') == 'trace.native-usage' and e['detail']['usage']['version'] == 1)
+        event = copy.deepcopy(original); u = event['detail']['usage']
+        u.update(version=2, scope='native_turn', role='coordinator', actor_id='sample-coordinator',
+                 session_id='coordinator-test', dispatch_id=None,
+                 request_binding='explicit_native_turn', message_sha256='a'*64)
+        u['interval']['binding_line'] = u['interval'].pop('assignment_line')
+        u['measurement_key'] = 'codex.session:coordinator-test:turn:' + u['interval']['native_turn_id']
+        event.update(actor_id='sample-coordinator', id=recovery.event_id(u['measurement_key']),
+                     source_id=u['measurement_key'])
+        self.f.store.import_bundle(dict(schema_version=1, requests=[], actors=[], events=[event]))
+        self.assertEqual(self.coverage(), (1, []))
+        event['detail']['usage']['status'] = 'unavailable'
+        with self.f.store.db:
+            self.f.store.db.execute("UPDATE records SET body=? WHERE kind='event' AND id=?",
+                                    (json.dumps(event), event['id']))
+        count, errors = self.coverage()
+        self.assertEqual(count, 0)
+        # Store validation may also flag the v4 that encounters this corrupt
+        # sibling; the malformed coordinator itself must remain visible.
+        self.assertIn(event['id'], [e['event_id'] for e in errors])
+
+
 if __name__ == '__main__': unittest.main()

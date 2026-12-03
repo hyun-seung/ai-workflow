@@ -183,6 +183,53 @@ function effectiveBundle(bundle) {
   return bundle.effective_events ? { ...bundle, original_events: bundle.events, events: bundle.effective_events } : bundle;
 }
 
+function closedUsage(u) {
+  const i = u?.interval, b = u?.baseline, f = u?.final;
+  const integer = x => Number.isSafeInteger(x) && x >= 0;
+  const fields = ['input_tokens','output_tokens','cached_input_tokens','reasoning_output_tokens','total_tokens'];
+  const counters = v => v && Object.keys(v).sort().join('|')===fields.slice().sort().join('|') && fields.every(k => (['cached_input_tokens','reasoning_output_tokens'].includes(k) && v[k] === null) || integer(v[k])) &&
+    v.total_tokens === v.input_tokens + v.output_tokens && (v.cached_input_tokens == null || v.cached_input_tokens <= v.input_tokens) &&
+    (v.reasoning_output_tokens == null || v.reasoning_output_tokens <= v.output_tokens);
+  const validId=x=>typeof x==='string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/.test(x);
+  if (!['request_id','task_id','dispatch_id','actor_id','session_id'].every(k=>validId(u?.[k])))return false;
+  const line = u?.version === 1 ? i?.assignment_line : i?.binding_line;
+  const exact=(v,keys)=>v && typeof v==='object' && Object.keys(v).sort().join('|')===keys.split(' ').sort().join('|');
+  const common='version status scope task_attributed request_id role task_id dispatch_id actor_id session_id source measurement_key measurements issues interval baseline final increments request_binding';
+  if (!exact(u,common+(u?.version===4?' message_bindings assignment_provenance':'')) || !exact(i,'native_turn_id start_line '+(u?.version===1?'assignment_line':'binding_line')+' end_line started_at finished_at') ||
+      !exact(b,'line time values method') || !exact(f,'line time values') ||
+      !u || ![1,4].includes(u.version) || u.status !== 'measured' || u.task_attributed !== true ||
+      u.actor_id !== u.dispatch_id || !i || !integer(i.start_line) || i.start_line < 1 || !integer(line) || !integer(i.end_line) ||
+      !(i.start_line < line && line < i.end_line) || u.measurement_key !== `codex.session:${u.session_id}:turn:${i.native_turn_id}` ||
+      u.source !== 'codex.token_count.cumulative_delta.v1' || !Array.isArray(u.issues) || u.issues.length ||
+      !counters(u.measurements) || !counters(b?.values) || !counters(f?.values) || !(line < f.line && f.line < i.end_line) ||
+      !Array.isArray(u.increments)) return false;
+  const validTime=v=>v===null || typeof v==='string' && Number.isFinite(Date.parse(v));
+  if (![i.started_at,i.finished_at,b.time,f.time].every(validTime) || i.started_at && i.finished_at && Date.parse(i.started_at)>Date.parse(i.finished_at) || u.increments.length>100000)return false;
+  if (b.method === 'prior_turn_counter' ? !(integer(b.line) && b.line > 0 && b.line < i.start_line) :
+      b.method !== 'zero_reconciled_with_first_usage' || b.line !== null || fields.some(k => b.values[k] !== 0)) return false;
+  const totals = Object.fromEntries(fields.map(k => [k,0])); let previous = line;
+  for (const n of u.increments) {
+    if (!exact(n,'line time values') || !validTime(n.time) || !counters(n.values) || !integer(n.line) || !(previous < n.line && n.line <= f.line) || !n.values.total_tokens) return false;
+    previous = n.line;
+    for (const k of fields) totals[k] = totals[k] == null || n.values[k] == null ? null : totals[k] + n.values[k];
+  }
+  if (fields.some(k => u.measurements[k] != null && (totals[k] !== u.measurements[k] || f.values[k] - b.values[k] !== u.measurements[k]))) return false;
+  if (u.version === 1) return u.scope === 'dispatch' && u.request_binding === 'explicit';
+  const p=u.assignment_provenance, op=p?.operation_binding, a=p?.assignment;
+  if (u.scope !== 'worker_followup' || u.request_binding !== 'explicit_worker_followup' || u.role === 'coordinator' ||
+      !a || !integer(a.line) || !integer(a.context_line) || !(a.context_line < a.line && a.line < i.start_line) ||
+      a.task_id !== u.task_id || a.dispatch_id !== u.dispatch_id || !/^[a-f0-9]{64}$/.test(p.message_sha256) ||
+      !op || ['request_id','task_id','dispatch_id'].some(k => op[k] !== u[k]) ||
+      op.plan?.usage_collection?.actor_id !== p.registered_actor_id || op.plan?.usage_collection?.role !== u.role ||
+      op.plan?.project !== p.project || op.plan?.agent !== 'codex' || !Array.isArray(u.message_bindings) ||
+      !u.message_bindings.length || u.message_bindings.length > 1000 || u.message_bindings[0].line !== line) return false;
+  previous=i.start_line;
+  for (const m of u.message_bindings) {
+    if (!integer(m.line) || !(previous < m.line && m.line < i.end_line) || !/^[a-f0-9]{64}$/.test(m.sha256)) return false;
+    previous=m.line;
+  }
+  return previous < Math.min(f.line,...u.increments.map(n => n.line));
+}
 function usageFor(actor) {
   const u = actor.usage || {}, m = u.measurements || u.tokens || {};
   const valid = value => Number.isSafeInteger(value) && value >= 0;
@@ -193,28 +240,46 @@ function usageFor(actor) {
       (m.reasoning_output_tokens != null && (!valid(m.reasoning_output_tokens) || m.reasoning_output_tokens > output))) {
     return { kind: 'unavailable', label: '배정별 미측정', input: null, output: null, total: null };
   }
-  const attributed = u.status === 'measured' && (u.scope === 'dispatch' ||
+  const attributed = (!(actor.legacy_with_events || actor.native_with_followups) || closedUsage(u) && actor.role===u.role) && u.status === 'measured' && (u.scope === 'dispatch' ||
+    u.scope === 'worker_followup' && closedUsage(u) && u.version === 4 && u.request_binding === 'explicit_worker_followup' &&
+      actor.observation_id && u.role !== 'coordinator' && u.actor_id === u.dispatch_id &&
+      u.assignment_provenance?.registered_actor_id === actor.owner_actor_id &&
+      u.assignment_provenance?.assignment?.line < u.interval?.start_line &&
+      u.message_bindings?.[0]?.line === u.interval?.binding_line ||
     u.scope === 'native_turn' && [2, 3].includes(u.version) && actor.observation_id && u.role === 'coordinator' && u.dispatch_id === null) && u.task_attributed === true &&
-    u.actor_id === (actor.observation_id ? actor.native_actor_id : actor.id) && u.request_id === actor.request_id && typeof u.source === 'string' && u.source &&
+    u.actor_id === (actor.observation_id || actor.legacy_with_events ? actor.native_actor_id : actor.id) && u.request_id === actor.request_id && typeof u.source === 'string' && u.source &&
     typeof u.measurement_key === 'string' && u.measurement_key.trim();
-  return { kind: attributed ? 'attributed' : 'reference', label: attributed ? u.scope === 'native_turn' ? '조율자 턴 측정' : '배정별 측정' : u.scope === 'session_cumulative' ? '세션 누적 · 참고값' : '배정 귀속 미확인',
+  return { kind: attributed ? 'attributed' : 'reference', label: attributed ? u.scope === 'worker_followup' ? 'worker 후속 턴 측정' : u.scope === 'native_turn' ? '조율자 턴 측정' : '배정별 측정' : u.scope === 'session_cumulative' ? '세션 누적 · 참고값' : '배정 귀속 미확인',
     input, output, total, cached: m.cached_input_tokens ?? null, reasoning: m.reasoning_output_tokens ?? null,
     uncached: m.cached_input_tokens == null ? null : input - m.cached_input_tokens,
     ordinaryOutput: m.reasoning_output_tokens == null ? null : output - m.reasoning_output_tokens,
     key: attributed ? u.measurement_key.startsWith('codex.session:') ? u.measurement_key : u.source + ':' + u.measurement_key : null };
+}
+function canonicalUsage(value) {
+  if (Array.isArray(value)) return value.map(canonicalUsage);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(k => [k, canonicalUsage(value[k])]));
+  return value;
 }
 function usageUnits(bundle, actors = displayActors(bundle)) {
   const observations = bundle.events.filter(event => event.kind === 'usage');
   return actors.flatMap(actor => {
     const own = observations.filter(event => event.actor_id === actor.id);
     if (!own.length) return [{ ...actor, owner_actor_id: actor.id }];
-    return own.map(event => {
+    const withFollowups=own.some(e=>e.detail?.usage?.version===4);
+    const result = own.map(event => {
       const u = event.detail.usage;
       return { ...actor, id: event.id, owner_actor_id: actor.id, observation_id: event.id,
-        native_actor_id: u.actor_id, task_id: u.task_id, dispatch_id: u.dispatch_id,
+        native_actor_id: u.actor_id, native_with_followups: withFollowups, task_id: u.task_id, dispatch_id: u.dispatch_id,
         display_role_id: u.role, display_role: roleCatalog[u.role]?.label || '역할 미분류',
         display_task: event.detail.task_title, usage: u, usage_event: event };
     });
+    const legacy = actor.usage;
+    if (legacy && ['measured', 'partial'].includes(legacy.status)) {
+      const same = closedUsage(legacy) && own.some(e => e.detail.usage.version === 1 && closedUsage(e.detail.usage) &&
+        JSON.stringify(canonicalUsage(e.detail.usage)) === JSON.stringify(canonicalUsage(legacy)));
+      if (!same) result.push({ ...actor, owner_actor_id: actor.id, legacy_with_events: true, native_actor_id: legacy.actor_id });
+    }
+    return result;
   });
 }
 function actorUsage(summary, actor) {
@@ -252,6 +317,25 @@ function usageSummary(actors) {
   const counts = new Map();
   for (const row of rows) if (row.key) counts.set(row.key, (counts.get(row.key) || 0) + 1);
   for (const row of rows) if (row.key && counts.get(row.key) > 1) { row.kind = 'reference'; row.label = '중복 측정 · 집계 제외'; }
+  for (let a=0; a<rows.length; a++) for (let b=a+1; b<rows.length; b++) {
+    const x=rows[a].actor.usage, y=rows[b].actor.usage;
+    if (!x || !y) continue;
+    if (typeof x.measurement_key==='string' && x.measurement_key===y.measurement_key) {
+      for (const n of [a,b]) { if(rows[n].kind==='attributed')rows[n].kind='reference';rows[n].label='중복 측정 · 집계 제외'; }
+    }
+    if (!closedUsage(x) || !closedUsage(y)) continue;
+    const overlap=x.session_id===y.session_id && Math.max(x.interval.start_line,y.interval.start_line)<=Math.min(x.interval.end_line,y.interval.end_line);
+    const shared=x.dispatch_id===y.dispatch_id;
+    let compatible=!(shared && x.version===1 && y.version===1);
+    if (shared && (x.version===4 || y.version===4)) {
+      const v=x.version===4?x:y, other=v===x?y:x;
+      compatible=['request_id','task_id','dispatch_id','actor_id','session_id','role'].every(k=>v[k]===other[k]) &&
+        rows[a].actor.owner_actor_id===rows[b].actor.owner_actor_id &&
+        (other.version===4 ? JSON.stringify(canonicalUsage(v.assignment_provenance))===JSON.stringify(canonicalUsage(other.assignment_provenance)) :
+          other.interval.assignment_line===v.assignment_provenance.assignment.line && other.interval.end_line<v.interval.start_line);
+    }
+    if (overlap || shared && !compatible) for (const n of [a,b]) { rows[n].kind='reference';rows[n].label='측정 근거 상충 · 집계 제외'; }
+  }
   const measured = rows.filter(row => row.kind === 'attributed');
   const input = measured.reduce((n, row) => n + row.input, 0), output = measured.reduce((n, row) => n + row.output, 0);
   const safe = [input, output, input + output].every(Number.isSafeInteger);

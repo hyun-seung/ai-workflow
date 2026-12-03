@@ -46,3 +46,5 @@ fresh/reuse 기준 시안 artifact 변경 후에는 report/view의 기존 화면
 같은 작업에서 applied=0.0.1/current=0.0.2라면 접두사는 v.0.0.1로 유지하고 `현재 0.0.2 · 변경 유예`를 덧붙인다. 확인만 하고 ack하지 않았다면 applied는 없으므로 v.unknown과 `현재 관측 0.0.1 · 확인만`을 표시한다. 선택 문서 해시가 달라졌으면 같은 버전이어도 변경 유예를 보고한다. 선택적 git 관측에서 tracked_dirty=true이면 `로컬 tracked 변경`을 표시하며 untracked/공개/원격 최신은 확인하지 않았음을 유지한다. git을 읽지 않았다면 clean이라고 쓰지 않는다. 앱 강제 배지나 모든 앱 자동 갱신 증명이 아니다.
 
 unknown이면 확인한 원인을 짧게 덧붙인다: `과거 기록에 버전 없음`, `확인만·적용 미선언`, `VERSION 접근 실패`, `갱신 확인 실패` 등이다. 원인을 확인하지 못했으면 그대로 `원인 미확인`이라고 쓰고 오래된 버전 때문이라고 단정하지 않는다. 현재 checkout 버전만 실제로 읽었다면 `현재 checkout <관측 버전> · 이번 작업 적용 미확인`을 별도로 표시한다. unknown을 없애려고 최신 숫자를 복사하거나 기존 task를 새 ID로 다시 접수하지 않는다. [원인별 점검](workflow-refresh.md#다른-대화에서-vunknown이-표시될-때)을 따르며, 다른 대화의 적용 기록을 이 대화의 관측으로 대신하지 않는다.
+
+상태 준비 실패는 [고정 reason/hint](workflow-refresh.md#상태-준비-실패의-진단)에 따라 보고한다. 예: `>> ai-workflow (v.unknown) : 백엔드 · 상태 missing · 현재 checkout 0.0.1 관측만 · 적용 미확인`. 실패 응답의 release.current 숫자를 applied로 올리지 않는다. 최초 명시 준비 후 필요한 문서를 읽고 정확한 ack를 수행하며, 같은 작업의 기존 ack는 재사용하고 변경은 유예한다. 이력을 삭제해 unknown을 없애지 않는다.

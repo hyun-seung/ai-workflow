@@ -64,3 +64,5 @@ node --test tests/test_trace_frontend.cjs
 여러 닫힌 구간의 논리 작업 묶음과 표준 관측의 원본 보존 정정은 [작업 묶음·정정 규칙](trace-amendments.md)을 따른다. 원천 토큰 측정값의 수정은 지원하지 않는다.
 
 `observed_contexts`가 있는 native 메타데이터는 같은 사용량 구간에 [실행 프로필](execution-profiles.md)을 추가 수입한다. 기존 actor·토큰 수치는 보존하며 profile 관측은 합계에 재가산하지 않는다.
+
+Worker followups use usage v4, `scope=worker_followup`, `request_binding=explicit_worker_followup`, `binding_line` and complete `message_bindings`. `assignment_provenance` retains the original generated assignment/hash and exact operation binding, registered owner and source references. Native `actor_id` remains the dispatch ID; event owner is the registered trace actor. Distinct physical intervals append events and never replace the original. Same-owner exact original legacy/event representations count once; conflicting keys, intervals or owners reject. The viewer labels worker followups separately from coordinator turns. No profile event is fabricated for v4: checked launch/context proof remains in the private record.

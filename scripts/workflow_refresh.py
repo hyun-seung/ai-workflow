@@ -1,5 +1,6 @@
 """Bounded local guidance observations; acknowledgements are caller declarations."""
 
+from contextlib import contextmanager
 import argparse
 import hashlib
 import json
@@ -21,8 +22,108 @@ class RefreshError(ValueError):
     """A bounded public error code, never source contents or private arguments."""
 
 
-def fail(code):
-    raise RefreshError(code)
+    def __init__(self, code, reason=None, hint=None):
+        super().__init__(code)
+        self.reason, self.hint = reason, hint
+
+
+def fail(code, reason=None, hint=None):
+    raise RefreshError(code, reason, hint)
+
+
+def state_fail(reason, code="unsafe_state_directory"):
+    hints = {
+        "missing": "For first setup use check --prepare-state with an existing private parent.",
+        "name": "Use the exact leaf name workflow-refresh.",
+        "location": "Choose a dedicated location outside both common root and project.",
+        "parent": "Use an existing canonical owner-private parent with mode 0700.",
+        "mode": "Existing state must have mode 0700; preserve history and inspect its provisioning.",
+        "owner": "Use state owned by the current user; preserve existing history.",
+        "not_directory": "The selected state location must be a directory.",
+        "link": "Use canonical paths without symbolic links.",
+        "redirected": "The selected path changed; inspect it before retrying.",
+        "dedicated": "Keep only refresh.json and refresh.lock in this dedicated directory.",
+        "binding": "Reuse the original root, project and consumer binding; preserve history.",
+        "state_file": "Inspect state file type, owner, mode 0600, bounds and format; preserve history.",
+        "path": "Inspect the explicit directory path and access permissions.",
+    }
+    fail(code, reason, hints[reason])
+
+
+@contextmanager
+def state_directory(value, root, project, prepare):
+    # Walk from the filesystem root with nofollow descriptors, retaining the chain
+    # for bounded name/ancestor identity checks. No cleanup of names on failure.
+    dest = Path(value).absolute()
+    if dest.name != "workflow-refresh":
+        state_fail("name")
+    if ".." in dest.parts:
+        state_fail("path")
+    if dest.is_relative_to(root) or dest.is_relative_to(project):
+        state_fail("location")
+    fds, edges = [], []
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    def recheck():
+        for parent, name, child in edges:
+            now = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            held = os.fstat(child)
+            if (now.st_dev, now.st_ino) != (held.st_dev, held.st_ino):
+                state_fail("redirected")
+    try:
+        fds.append(os.open(dest.anchor, flags))
+        for name in dest.parts[1:-1]:
+            try:
+                child = os.open(name, flags, dir_fd=fds[-1])
+            except OSError:
+                info = os.stat(name, dir_fd=fds[-1], follow_symlinks=False)
+                state_fail("link" if stat.S_ISLNK(info.st_mode) else "parent")
+            edges.append((fds[-1], name, child))
+            fds.append(child)
+        parent = fds[-1]
+        try:
+            info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            if not prepare:
+                state_fail("missing")
+            info = os.fstat(parent)
+            if info.st_uid != os.getuid():
+                state_fail("owner")
+            if stat.S_IMODE(info.st_mode) != 0o700:
+                state_fail("parent")
+            recheck()
+            # umask is process-wide: restore immediately, including on failure.
+            mask = os.umask(0)
+            try:
+                os.mkdir(dest.name, 0o700, dir_fd=parent)
+            finally:
+                os.umask(mask)
+            info = os.stat(dest.name, dir_fd=parent, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
+            state_fail("link", "unsafe_path")
+        if not stat.S_ISDIR(info.st_mode):
+            state_fail("not_directory", "invalid_directory")
+        if info.st_uid != os.getuid():
+            state_fail("owner")
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            state_fail("mode")
+        child = os.open(dest.name, flags, dir_fd=parent)
+        fds.append(child)
+        held = os.fstat(child)
+        if (info.st_dev, info.st_ino) != (held.st_dev, held.st_ino):
+            state_fail("redirected")
+        edges.append((parent, dest.name, child))
+        recheck()
+        yield dest, recheck
+    except RefreshError:
+        raise
+    except FileNotFoundError:
+        state_fail("parent" if prepare else "missing")
+    except OSError:
+        state_fail("path")
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+
 
 
 def identifier(value):
@@ -132,7 +233,7 @@ def validate_state(value, binding):
     if (not isinstance(value, dict) or set(value) != {'schema', 'binding', 'tasks'} or
             value['schema'] != 1 or value['binding'] != binding or
             not isinstance(value['tasks'], dict) or len(value['tasks']) > MAX_TASKS):
-        fail('invalid_or_foreign_state')
+        state_fail("binding", "invalid_or_foreign_state")
     for task, record in value['tasks'].items():
         identifier(task)
         if not isinstance(record, dict) or set(record) not in ({'selection', 'detected', 'acknowledged'},
@@ -169,7 +270,7 @@ def token(binding, task, snapshot, release=None):
 
 
 def _refresh(action, *, root, project, consumer, task, state_dir, documents=None, observation=None,
-             version_aware=False):
+             version_aware=False, prepare_state=False):
     """check detects only; ack requires the token returned by check after reading.
 
     None documents reuses a saved task selection; an explicit differing selection
@@ -177,6 +278,8 @@ def _refresh(action, *, root, project, consumer, task, state_dir, documents=None
     """
     if action not in ('check', 'ack'):
         fail('invalid_action')
+    if not isinstance(prepare_state, bool) or prepare_state and action != "check":
+        fail("invalid_action")
     root, project = directory(root), directory(project)
     binding = {'root': str(root), 'project': str(project), 'consumer': identifier(consumer)}
     identifier(task)
@@ -187,95 +290,107 @@ def _refresh(action, *, root, project, consumer, task, state_dir, documents=None
         selected = sorted(set(CORE) | {document(p) for p in documents})
         if len(selected) > MAX_DOCS:
             fail('document_limit')
-    dest = directory(state_dir)
-    if (dest.name != 'workflow-refresh' or dest.is_relative_to(root) or
-            dest.is_relative_to(project) or dest.stat().st_uid != os.getuid() or
-            stat.S_IMODE(dest.stat().st_mode) != 0o700):
-        fail('unsafe_state_directory')
-    # A dedicated, already provisioned namespace cannot overwrite other records.
-    with os.scandir(dest) as entries:
-        for entry in entries:
-            if entry.name not in ('refresh.json', 'refresh.lock'):
-                fail('state_directory_not_dedicated')
-    path, lock = dest / 'refresh.json', dest / 'refresh.lock'
-    for candidate in (path, lock):
-        no_links(candidate)
-        if candidate.exists():
-            read_regular(candidate, MAX_JSON, private=True)
-    with locked(lock, project):
-        if path.exists():
-            state = validate_state(parse(read_regular(path, MAX_JSON, private=True)), binding)
-        else:
-            state = {'schema': 1, 'binding': binding, 'tasks': {}}
-        record = state['tasks'].get(task)
-        if record is None:
+    with state_directory(state_dir, root, project, prepare_state) as (dest, recheck):
+        with os.scandir(dest) as entries:
+            if any(e.name not in ("refresh.json", "refresh.lock") for e in entries):
+                state_fail("dedicated", "state_directory_not_dedicated")
+        path, lock = dest / 'refresh.json', dest / 'refresh.lock'
+        for candidate in (path, lock):
+            try:
+                no_links(candidate)
+                if candidate.exists():
+                    read_regular(candidate, MAX_JSON, private=True)
+            except RefreshError as exc:
+                state_fail("state_file", str(exc))
+            except OSError:
+                state_fail("state_file", "unsafe_state")
+        recheck()
+        with locked(lock, project):
+            if path.exists():
+                try:
+                    state = validate_state(parse(read_regular(path, MAX_JSON, private=True)), binding)
+                except RefreshError as exc:
+                    if exc.reason:
+                        raise
+                    state_fail("state_file", str(exc))
+                except (ValueError, OSError):
+                    state_fail("state_file", "refresh_failed")
+            else:
+                state = {'schema': 1, 'binding': binding, 'tasks': {}}
+            record = state['tasks'].get(task)
+            if record is None:
+                if action == 'ack':
+                    fail('check_required')
+                if len(state['tasks']) >= MAX_TASKS:
+                    fail('task_limit')
+                selected = selected or sorted(CORE)
+            else:
+                if selected is not None and selected != record['selection']:
+                    fail('selection_conflict')
+                selected = record['selection']
+            current = observe(root, selected)
+            # Existing tasks never acquire retrospective release evidence.
+            aware = 'release' in record if record is not None else version_aware
+            release = observe_version(root) if aware else None
+            current_token = token(binding, task, current, release)
             if action == 'ack':
-                fail('check_required')
-            if len(state['tasks']) >= MAX_TASKS:
-                fail('task_limit')
-            selected = selected or sorted(CORE)
-        else:
-            if selected is not None and selected != record['selection']:
-                fail('selection_conflict')
-            selected = record['selection']
-        current = observe(root, selected)
-        # Existing tasks never acquire retrospective release evidence.
-        aware = 'release' in record if record is not None else version_aware
-        release = observe_version(root) if aware else None
-        current_token = token(binding, task, current, release)
-        if action == 'ack':
-            if (not isinstance(observation, str) or record is None or
-                    observation != token(binding, task, record['detected'], record.get('release')) or
-                    observation != current_token):
-                fail('stale_observation')
-            if any(v['status'] != 'readable' for v in current.values()):
-                fail('unreadable_documents')
-            record['acknowledged'] = current_token
-            result = {'status': 'acknowledged', 'observation': current_token}
-        else:
-            previous = {}
-            for saved in state['tasks'].values():
-                if saved['acknowledged'] is not None:
-                    previous.update(saved['detected'])
-            if record and record['acknowledged'] is not None:
-                previous = record['detected']
-            changes = {}
-            for name, item in current.items():
-                old = previous.get(name)
-                if item['status'] == 'missing':
-                    change = 'deleted' if old and old['status'] == 'readable' else 'missing'
-                elif item['status'] == 'unreadable':
-                    change = 'unreadable'
-                else:
-                    change = 'new' if old is None else ('unchanged' if old == item else 'changed')
-                changes[name] = change
-            frozen = record is not None and record['acknowledged'] is not None
-            if not frozen:
-                record = {'selection': selected, 'detected': current, 'acknowledged': None}
-                if aware:
-                    record['release'] = release
-                state['tasks'][task] = record
-            result = {'status': 'deferred' if frozen and (current != record['detected'] or release != record.get('release')) else
-                      ('acknowledged' if frozen else 'read_required'),
-                      'first_use': not previous, 'documents': changes,
-                      'read_required': [] if frozen else [p for p in selected if changes[p] != 'unchanged'],
-                      'observation': token(binding, task, record['detected'], record.get('release')),
-                      'current_observation': current_token}
-        if aware or version_aware:
-            result['release'] = {'applied': record.get('release') if record['acknowledged'] else None,
-                                 'current': observe_version(root) if not aware else release,
-                                 'publication': 'unverified'}
-        encoded = json.dumps(state, sort_keys=True).encode()
-        if len(encoded) > MAX_JSON // 2:  # leave room for the atomic writer's indentation
-            fail('state_capacity')
-        save(path, state, project)
-        return result
-
+                if (not isinstance(observation, str) or record is None or
+                        observation != token(binding, task, record['detected'], record.get('release')) or
+                        observation != current_token):
+                    fail('stale_observation')
+                if any(v['status'] != 'readable' for v in current.values()):
+                    fail('unreadable_documents')
+                record['acknowledged'] = current_token
+                result = {'status': 'acknowledged', 'observation': current_token}
+            else:
+                previous = {}
+                for saved in state['tasks'].values():
+                    if saved['acknowledged'] is not None:
+                        previous.update(saved['detected'])
+                if record and record['acknowledged'] is not None:
+                    previous = record['detected']
+                changes = {}
+                for name, item in current.items():
+                    old = previous.get(name)
+                    if item['status'] == 'missing':
+                        change = 'deleted' if old and old['status'] == 'readable' else 'missing'
+                    elif item['status'] == 'unreadable':
+                        change = 'unreadable'
+                    else:
+                        change = 'new' if old is None else ('unchanged' if old == item else 'changed')
+                    changes[name] = change
+                frozen = record is not None and record['acknowledged'] is not None
+                if not frozen:
+                    record = {'selection': selected, 'detected': current, 'acknowledged': None}
+                    if aware:
+                        record['release'] = release
+                    state['tasks'][task] = record
+                result = {'status': 'deferred' if frozen and (current != record['detected'] or release != record.get('release')) else
+                          ('acknowledged' if frozen else 'read_required'),
+                          'first_use': not previous, 'documents': changes,
+                          'read_required': [] if frozen else [p for p in selected if changes[p] != 'unchanged'],
+                          'observation': token(binding, task, record['detected'], record.get('release')),
+                          'current_observation': current_token}
+            if aware or version_aware:
+                result['release'] = {'applied': record.get('release') if record['acknowledged'] else None,
+                                     'current': observe_version(root) if not aware else release,
+                                     'publication': 'unverified'}
+            encoded = json.dumps(state, sort_keys=True).encode()
+            if len(encoded) > MAX_JSON // 2:  # leave room for the atomic writer's indentation
+                fail('state_capacity')
+            recheck()
+            save(path, state, project)
+            return result
 
 def refresh(action, **kwargs):
     """Public API; failures contain bounded codes, never caller input."""
     try:
-        return _refresh(action, **kwargs)
+        mask = os.umask(0o077) if kwargs.get("prepare_state") is True else None
+        try:
+            return _refresh(action, **kwargs)
+        finally:
+            if mask is not None:
+                os.umask(mask)
     except RefreshError:
         raise
     except (OSError, ValueError, TypeError, RecursionError, OverflowError):
@@ -307,6 +422,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def main(argv=None):
+    args = None
     try:
         parser = Parser(description=__doc__)
         parser.add_argument('action', choices=('check', 'ack'))
@@ -315,6 +431,7 @@ def main(argv=None):
         parser.add_argument('--document', action='append', dest='documents')
         parser.add_argument('--observation')
         parser.add_argument('--version-aware', action='store_true')
+        parser.add_argument('--prepare-state', action='store_true')
         parser.add_argument('--summary', action='store_true')
         args = vars(parser.parse_args(argv))
         summary = args.pop('summary')
@@ -324,7 +441,15 @@ def main(argv=None):
         print(json.dumps(result, sort_keys=True))
         return 0
     except RefreshError as exc:
-        print(json.dumps({'error': str(exc)}))
+        result = {"error": str(exc)}
+        if exc.reason:
+            result.update(reason=exc.reason, hint=exc.hint)
+        if args and args.get("action") == "check" and args.get("version_aware"):
+            result["release"] = {"current": observe_version(args["root"]),
+                                 "applied": None, "publication": "unverified"}
+            if summary:
+                result["release"] = compact(result)["release"]
+        print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, TypeError, RecursionError, OverflowError):
         print(json.dumps({'error': 'refresh_failed'}))
     return 2

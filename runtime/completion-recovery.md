@@ -79,3 +79,5 @@ python3 -m unittest discover -s tests -p test_prepare_handoff.py -v
 가상 세션과 로컬 subprocess/SQLite로 동시 수입, commit 전후 중단·새 프로세스 복구, DB 복원, replay와 변경된 카운터·context·귀속 거부를 검사한다. 실제 Orca·Codex 첫/후속 배정의 자동 수입과 단건 replay도 확인했다. 상세 실행 로그·원본·사용량은 비공개 보고서에 보관한다.
 
 Orca 앱 자체 재시작·실제 업무 취소·Stop 미전달 턴의 복원, 다른 공급자·원격 환경은 미검증이다. 도구가 확인한 영수증과 전체 실행의 수집 완전성을 구분한다.
+
+Saved worker v4 events are checked against the registered operation, owner and physical evidence before exclusion from coordinator counts. Failures remain in `coordinator_observation_errors` (a compatibility field for saved native-usage errors). Status is source-free saved evidence diagnosis. Followups neither create Stop receipts nor cure missing original receipts. Gap rows are available from the explicitly selected finite collector CLI, not the recovery operation/receipt lists.

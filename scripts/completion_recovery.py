@@ -131,7 +131,7 @@ def read_audit(config, key, row):
     return data
 
 
-def coordinator_coverage(store, request_ids):
+def coordinator_coverage(store, request_ids, registered_operations=None):
     """Validate only saved observations in the selected DB snapshot; open no source."""
     count, errors = 0, []
     for rid in sorted(request_ids):
@@ -142,8 +142,21 @@ def coordinator_coverage(store, request_ids):
                 if event.get('source') != 'trace.native-usage': continue
                 usage = event.get('detail', {}).get('usage', {})
                 if not isinstance(usage, dict): raise ValueError('invalid_coordinator_observation')
-                if usage.get('scope') == 'dispatch' and usage.get('role') != 'coordinator': continue
+                # Classify only validated evidence: a followup can retain v4 fields
+                # while claiming the legacy version/scope to evade the v4 checks.
                 validate_event(event)
+                if type(usage.get('version')) is int and usage['version'] == 1 and usage.get('scope') == 'dispatch' and usage.get('role') != 'coordinator': continue
+                if usage.get('version') == 4:
+                    from trace_usage import validate_store
+                    validate_store(store, event)
+                    p = usage['assignment_provenance']
+                    entry = (registered_operations or {}).get(p['operation_id'], {})
+                    op = entry.get('operation', {})
+                    if (not entry.get('ready') or hook.operation_binding(op) != p['operation_binding'] or
+                            event.get('id') != eid or event.get('kind') != 'usage' or
+                            event.get('completeness') != 'partial' or event.get('request_id') != rid):
+                        raise ValueError('worker_followup_operation_changed')
+                    continue
                 if (event.get('id') != eid or event.get('kind') != 'usage' or event.get('completeness') != 'partial' or
                         event['request_id'] != rid or usage['scope'] != 'native_turn' or
                         usage['role'] != 'coordinator' or event['actor_id'] != usage['actor_id']):
@@ -259,7 +272,7 @@ def inspect(config, request_id=None):
             rows.append(item)
         coordinator_count, coordinator_errors = coordinator_coverage(
             store, {request_id} if request_id is not None else
-            {item['operation']['request_id'] for item in selected.values()})
+            {item['operation']['request_id'] for item in selected.values()}, registered_operations=selected)
     finally: store.close()
     operations = []
     for oid, item in selected.items():

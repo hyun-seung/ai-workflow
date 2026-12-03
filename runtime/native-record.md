@@ -133,3 +133,5 @@ python3 -m unittest discover -s tests -p test_dispatch_usage.py -v
 보존된 실제 기록에서는 첫 배정·같은 세션의 후속 배정을 원본 누적 구간과 대조했고, 종료 worker의 [완료 처리기](completion.md) 호출·재호출로 저장과 replay를 확인했다. 이 기존 관측의 자체 회귀와 구간 대조는 위 신규 명령의 독립 재검토와 별도 근거다. 새 명시 캡처의 계정 경로 연결·실제 수입은 위 범위에서 확인했으며, 전역 hook과 다른 공급자의 native 어댑터는 남아 있다. 결과는 trace bundle 자체가 아니므로 `import-usage` 연결기를 사용한다. 상세 우선순위는 [개선 목록](harness-roadmap.md)을 따른다.
 
 optional worker snapshot의 요청값과 `launch_effective` 및 턴 컨텍스트 관측의 구분·화면 연결은 [프로필 가이드](execution-profiles.md)를 따른다. 효과 단계가 없는 오래된 snapshot은 unavailable이다.
+
+The optional Python `selected_interval` keyword selects the exact original generated-assignment closed interval (`native_turn_id,start_line,assignment_line,end_line`). Default inspection retains later-unbound ambiguity. The finite request collector supports explicit all-message worker followup binding separately as v4; no new dispatch is generated and no raw messages are archived. See [request usage collection](request-usage-collection.md) for activation, trust and bounds.

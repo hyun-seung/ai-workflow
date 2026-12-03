@@ -14,8 +14,8 @@ from completion_hook import (bounded_json, load_config, operation_binding,
                              validate_collection, verify_saved_measurement)
 from finish_worker import finish
 from lifecycle_io import locked, private_file, read_json, save, now, orca, exited
-from native_record import identifier, inspect_session, read_session, _SelectedSource
-from native_turn_record import inspect_turn, _inspect_parsed_turn, load_binding, validate_binding
+from native_record import identifier, inspect_session, read_session, _SelectedSource, _inspect_parsed_session, launch_requested
+from native_turn_record import inspect_turn, _inspect_parsed_turn, load_binding, validate_binding, validate_worker_followup_binding, collect_worker_followup
 from trace_store import Store
 from trace_usage import import_usage
 
@@ -53,12 +53,13 @@ def load_manifest(filename):
         if key in seen: raise ValueError('duplicate_manifest_item')
         seen.add(key)
     for w in m['worker_sources']:
-        shape(w, 'operation_id session_file session_id expected')
+        shape(w, 'operation_id session_file session_id expected' + (' selection_file' if 'selection_file' in w else ''))
+        if 'selection_file' in w: path(w['selection_file'])
         identifier(w['operation_id']); identifier(w['session_id']); path(w['session_file'])
         shape(w['expected'], 'model effort reviewer')
         if any(not isinstance(v, str) or not v.strip() or len(v) > 200 for v in w['expected'].values()):
             raise ValueError('invalid_expected_profile')
-        key = ('worker', w['operation_id'])
+        key = ('worker', w['operation_id'], w.get('selection_file'))
         if key in seen: raise ValueError('duplicate_manifest_item')
         seen.add(key)
     return p, raw, m
@@ -105,9 +106,19 @@ def validate_native(snapshot, operation):
     exited(snapshot, operation['task_id'], operation['dispatch_id'])
 
 
-def fresh_native(cli, operation, directory, project):
+def fresh_native(cli, operation, directory, project, *, metadata_only=False):
     snapshot = orca(cli, 'orchestration', 'worker-show', '--dispatch', operation['dispatch_id'], '--full')
     # Keep a separate bounded observation for each invocation; original finish evidence is immutable.
+    if metadata_only:
+        result = snapshot.get('result', {})
+        dispatch, worker = result.get('dispatch', {}), result.get('worker', {})
+        launch = worker.get('startOptions', {}).get('launch', {})
+        snapshot = dict(ok=snapshot.get('ok'), result=dict(
+            dispatch={k:dispatch[k] for k in ('id','taskId','runId','hostScope','processIncarnation','status') if k in dispatch},
+            worker={**{k:worker[k] for k in ('dispatchId','runId','state') if k in worker},
+                    'startOptions':dict(launch={stage:{k:values[k] for k in ('agent','model','effort') if k in values}
+                                                for stage,values in launch.items() if stage in ('requested','effective') and isinstance(values,dict)})},
+            observation={k:v for k,v in result.get('observation', {}).items() if k in ('exactWorker','status')}))
     fd, name = tempfile.mkstemp(prefix='native-check-', suffix='.json', dir=directory)
     os.close(fd)
     evidence = private_file(name, project)
@@ -135,7 +146,9 @@ def collect(manifest_file, directory, cli):
     journal_path = private_file(directory / (m['id'] + '.journal.json'), project)
     pin = dict(manifest_path=str(manifest_path), manifest_sha256=hashlib.sha256(raw).hexdigest(),
                config_sha256=hashlib.sha256(config_raw).hexdigest(), config=config, bindings=[], workers=[])
-    bindings = []; operations = []; native = set()
+    bindings = []; operations = []; native = set(); selections = []
+    selected_mode = any('selection_file' in w for w in m['worker_sources'])
+    input_pins = {str(p): p.read_bytes() for p in (manifest_path, Path(m['hook_config']), Path(config['ledger']))}
     for t in m['coordinator_turns']:
         bp, br, b = load_binding(t['binding_file']); bounded_json(b); validate_binding(b)
         if b['request_id'] != m['request_id'] or b['actor_id'] != m['coordinator_id']:
@@ -143,6 +156,7 @@ def collect(manifest_file, directory, cli):
         key = (t['session_id'], b['native_turn_id'])
         if key in native: raise ValueError('duplicate_native_turn')
         native.add(key); bindings.append(b)
+        input_pins[str(bp)] = br
         pin['bindings'].append(dict(path=str(bp), sha256=hashlib.sha256(br).hexdigest()))
     for w in m['worker_sources']:
         op = ledger['operations'].get(w['operation_id'])
@@ -154,6 +168,28 @@ def collect(manifest_file, directory, cli):
                 plan.get('project') != str(project) or plan.get('agent') != 'codex'):
             raise ValueError('worker_registration_mismatch')
         for k in ('task_id', 'dispatch_id', 'run_id'): identifier(op.get(k))
+        selection = None
+        if 'selection_file' in w:
+            sp, sr, selection = load_binding(w['selection_file']); bounded_json(selection)
+            if sp.stat().st_uid != os.getuid() or sp.stat().st_mode & 0o077:
+                raise ValueError('invalid_selection_file')
+            input_pins[str(sp)] = sr
+            if selection.get('kind') == 'original_interval':
+                shape(selection, 'schema_version kind interval')
+                from dispatch_usage import validate_selected_interval
+                validate_selected_interval(selection['interval'])
+                if type(selection['schema_version']) is not int or selection['schema_version'] != 1:
+                    raise ValueError('invalid_selection')
+                turn_id = selection['interval']['native_turn_id']
+            else:
+                validate_worker_followup_binding(selection)
+                if selection['operation_id'] != w['operation_id']: raise ValueError('worker_followup_operation_changed')
+                turn_id = selection['native_turn_id']
+            key = (w['session_id'], turn_id)
+            if key in native: raise ValueError('duplicate_native_turn')
+            native.add(key)
+            pin['bindings'].append(dict(path=str(sp), sha256=hashlib.sha256(sr).hexdigest()))
+        selections.append(selection)
         operations.append(op); pin['workers'].append(operation_binding(op))
     # Root existence is checked read-only, before even asking the native runtime.
     live = Store(config['trace_db'], readonly=True)
@@ -173,9 +209,11 @@ def collect(manifest_file, directory, cli):
         selected = []
         selected_turns = {}
         sources = _SelectedSource()
+        opened = {}
         turns = enumerate(zip(m['coordinator_turns'], bindings))
         for i, (t, b) in sorted(turns, key=lambda item: (item[1][0]['session_file'], item[1][0]['session_id'])):
             data = sources.read(project, t['session_file'], t['session_id'])
+            opened[(str(data['path']), data['meta']['id'])] = data
             current = _inspect_parsed_turn(data, b)
             current['binding_source'] = pin['bindings'][i]
             if data['sha256'] != current['source']['sha256']:
@@ -189,19 +227,65 @@ def collect(manifest_file, directory, cli):
         selected.extend(selected_turns[i] for i in sorted(selected_turns))
         for i, (w, op) in enumerate(zip(m['worker_sources'], operations)):
             c = op['plan']['usage_collection']
-            live_snapshot = fresh_native(cli, op, directory, project)
+            live_snapshot = fresh_native(cli, op, directory, project, metadata_only=selections[i] is not None)
+            selection = selections[i]
+            if selection is not None:
+                data = sources.read(project, w['session_file'], w['session_id'])
+                opened[(str(data['path']), data['meta']['id'])] = data
+                targets = [a for a in data['assignments'] if a['task_id'] == op['task_id'] and a['dispatch_id'] == op['dispatch_id']]
+                if len(targets) != 1: raise ValueError('worker_followup_assignment_mismatch')
+                target = targets[0]
+                if selection['kind'] == 'original_interval':
+                    current = _inspect_parsed_session(data, op['task_id'], op['dispatch_id'], w['expected'], live_snapshot,
+                        m['request_id'], c['role'], selected_interval=selection['interval'])
+                else:
+                    usage = collect_worker_followup(data, selection, op)
+                    # Verify the actual selected context and original launch facts through the existing profile checker.
+                    profile_data = dict(data)
+                    before = [v for v in data['contexts'] if v['line'] <= usage['interval']['start_line']]
+                    selected_contexts = before[-1:] + [v for v in data['contexts'] if usage['interval']['start_line'] < v['line'] < usage['interval']['end_line']]
+                    if not selected_contexts: raise ValueError('worker_profile_unavailable')
+                    profile_data['contexts'] = selected_contexts
+                    current = _inspect_parsed_session(profile_data, op['task_id'], op['dispatch_id'], w['expected'], live_snapshot, m['request_id'], c['role'])
+                    for stage in ('requested', 'launch_effective'):
+                        if any(current[stage].get(k) != w['expected'][k] for k in ('model', 'effort')):
+                            raise ValueError('worker_profile_unavailable')
+                    current.update(kind='orca_codex_worker_followup', worker_followup_binding=selection,
+                                   assignment_provenance=usage['assignment_provenance'], dispatch_usage=usage)
+                    for obsolete in ('binding','usage','request_context','archived_project'): current.pop(obsolete, None)
+                    current['source'].pop('assignment_end_exclusive', None)
+                if current['verification']['status'] != 'pass' or current['dispatch_usage']['status'] != 'measured':
+                    raise ValueError('worker_source_unavailable_or_profile_failed')
+                dest = private_file(directory / (m['id'] + '.worker.' + str(i) + '.json'), project)
+                if dest.exists():
+                    saved = read_json(dest)
+                    if saved['source']['path'] != current['source']['path']: raise ValueError('selected_worker_source_changed')
+                    fields = ('session', 'dispatch_usage', 'requested', 'launch_effective', 'expected', 'observed_contexts', 'verification') + (('assignment_provenance', 'worker_followup_binding') if selection['kind'] == 'worker_followup' else ('binding',))
+                    for k in fields:
+                        # Launch source metadata is a fresh snapshot reference, not identity.
+                        left, right = saved[k], current[k]
+                        if k in ('requested', 'launch_effective'):
+                            left = {x:y for x,y in left.items() if x != 'source'}
+                            right = {x:y for x,y in right.items() if x != 'source'}
+                        if left != right: raise ValueError('selected_worker_measurement_changed')
+                else:
+                    save(dest, current, project); saved = current
+                selected.append((dest, c['actor_id'], c['task_title'], saved['dispatch_usage']['measurement_key']))
+                continue
             result = finish(cli, project, w['session_file'], w['session_id'], op['task_id'],
                 op['dispatch_id'], directory / (m['id'] + '.workers'), w['expected'], m['request_id'], c['role'])
             # finish's replay deliberately caches; independently reread the source and profile.
             snapshot = Path(result['record_path']).with_name(op['dispatch_id'] + '.worker.json')
             validate_native(read_json(snapshot), op)
-            current = inspect_session(project, w['session_file'], w['session_id'], op['task_id'],
-                op['dispatch_id'], w['expected'], live_snapshot, m['request_id'], c['role'])
+            data = sources.read(project, w['session_file'], w['session_id'])
+            opened[(str(data['path']), data['meta']['id'])] = data
+            current = _inspect_parsed_session(data, op['task_id'], op['dispatch_id'], w['expected'], live_snapshot, m['request_id'], c['role'])
             if current['verification']['status'] != 'pass' or current['dispatch_usage']['status'] != 'measured':
                 raise ValueError('worker_source_unavailable_or_profile_failed')
             dest = Path(result['record_path'])
             saved = stable_record(dest, current, project, (config, w, op))
             selected.append((dest, c['actor_id'], c['task_title'], saved['dispatch_usage']['measurement_key']))
+        gaps = gap_observation(m, pin, opened, selected, directory, project) if selected_mode else {}
         evidence = {str(dest): hashlib.sha256(dest.read_bytes()).hexdigest() for dest, _, _, _ in selected}
         if 'evidence' in journal and journal['evidence'] != evidence:
             raise ValueError('saved_evidence_changed')
@@ -234,19 +318,73 @@ def collect(manifest_file, directory, cli):
             def guard_commit(action, argument, _second, _database, _trigger):
                 if action == sqlite3.SQLITE_TRANSACTION and argument == 'COMMIT':
                     try:
-                        sources.check()
+                        recheck_inputs()
                     except (OSError, ValueError):
                         return sqlite3.SQLITE_DENY
                 return sqlite3.SQLITE_OK
-            try:
+            def recheck_inputs():
                 sources.check()
+                if selected_mode:
+                    for name, content in input_pins.items():
+                        if Path(name).read_bytes() != content: raise ValueError('collection_input_changed')
+                    for w, op in zip(m['worker_sources'], operations):
+                        snapshot = fresh_native(cli, op, directory, project, metadata_only=True)
+                        data = sources.read(project, w['session_file'], w['session_id'])
+                        target = next(a for a in data['assignments'] if a['task_id'] == op['task_id'] and a['dispatch_id'] == op['dispatch_id'])
+                        launch_requested(snapshot, target)
+            try:
+                recheck_inputs()
                 live.db.set_authorizer(guard_commit)
                 live.import_bundle(dict(schema_version=1, requests=[], actors=[], events=events, collections=collections))
             finally:
                 live.db.set_authorizer(None)
                 live.close()
         return dict(status='collected', manifest_id=m['id'], measurement_keys=[s[3] for s in selected],
-                    stop_delivery_inferred=False, full_usage_complete=False)
+                    stop_delivery_inferred=False, full_usage_complete=False, **gaps)
+
+
+def gap_observation(m, pin, opened, selected, directory, project):
+    keys = [s[3] for s in selected]; sources = []; rows = []
+    for index, (_, data) in enumerate(sorted(opened.items())):
+        if len(str(data['path'])) > 4096 or index >= 100: raise ValueError('gap_observation_limit_exceeded')
+        sources.append(dict(source_path=str(data['path']), session_id=data['meta']['id'],
+                            sha256=data['sha256'], bytes=data['size'], lines=data['lines']))
+        boundaries = data['boundaries']
+        for start in boundaries:
+            if start['kind'] != 'task_started': continue
+            turn = start['turn_id']
+            try: identifier(turn)
+            except ValueError: turn = None
+            terminals = [b for b in boundaries if b['kind'] in ('task_complete', 'turn_aborted') and b['turn_id'] == turn and b['line'] > start['line']]
+            unique = turn and sum(b['kind'] == 'task_started' and b['turn_id'] == turn for b in boundaries) == 1
+            end = terminals[0] if unique and len(terminals) == 1 else None
+            following = [b for b in boundaries if b['line'] > start['line']]
+            first_terminal = next((b for b in following if b['kind'] in ('task_complete','turn_aborted')), None)
+            next_start = next((b for b in following if b['kind'] == 'task_started'), None)
+            ambiguous = (not unique or len(terminals) > 1 or
+                         first_terminal is not None and (end is None or first_terminal != end) or
+                         next_start is not None and (end is None or next_start['line'] < end['line']))
+            if ambiguous: end = None
+            if end and 'codex.session:' + data['meta']['id'] + ':turn:' + turn in keys: continue
+            reason = ('ambiguous_turn_boundaries' if ambiguous else 'unselected_open_turn' if end is None else
+                      'unselected_closed_turn' if end['kind'] == 'task_complete' else 'unselected_aborted_turn')
+            rows.append(dict(source_index=index, native_turn_id=turn, start_line=start['line'],
+                             end_line=end['line'] if end else None, reason=reason, task_attributed=False))
+            if len(rows) > 1000: raise ValueError('gap_observation_limit_exceeded')
+    record = dict(schema_version=1, kind='worker_turn_gap_observation', manifest_id=m['id'],
+        manifest_sha256=pin['manifest_sha256'], request_id=m['request_id'], coverage_scope='explicitly_opened_sources_only',
+        full_usage_complete=False, selected_measurement_keys=keys, sources=sources, unmeasured_turns=rows)
+    raw = json.dumps(record, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+    if len(raw) > 65536: raise ValueError('gap_observation_size_exceeded')
+    digest = hashlib.sha256(raw).hexdigest()
+    dest = private_file(directory / (m['id'] + '.gaps.' + digest + '.json'), project)
+    if dest.exists():
+        if dest.read_bytes() != raw: raise ValueError('gap_observation_changed')
+    else:
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as stream: stream.write(raw)
+    return dict(unmeasured_turns=rows, gap_sources=sources, gap_observation=dict(path=str(dest), sha256=digest),
+                coverage_scope='explicitly_opened_sources_only')
 
 
 def main(argv=None):

@@ -2,7 +2,17 @@
 
 ## Unreleased
 
-- Clarified unknown-version diagnosis and footer reasons, distinguishing legacy task history, current checkout observation, failed checks and actual applied release without rewriting historical records.
+No additional release notes yet.
+
+## 0.1.0 — explicit worker followup usage; no tagged release
+
+- Added optional finite worker selection files for stable original-interval replay and explicitly bound closed followup turns with original assignment/operation/native identity proof.
+- Added v4 worker usage, physical-owner conflict checks, legacy/event union, saved recovery validation and bounded immutable metadata-only gap observations in collector CLI JSON.
+- Collection remains partial; automatic followup hooks are unsupported. Applied task 0.0.4 and original saved history remain frozen. Independent review and parent adoption/native lifecycle verification are separate requirements.
+- Independently rechecked worker-followup recovery and legacy compatibility, retaining initial failures and original measurements. Actual adoption of an existing native-default worker is blocked before database import because its unset requested model/effort is rejected despite matching effective values; compatibility correction remains pending.
+- Added explicit `check --prepare-state` for one missing private refresh-state directory, fixed safe reason/hint diagnostics, and current-only local version observations when a version-aware check fails. Existing permissions, history and applied-version declarations are preserved.
+- Verified 32 focused refresh/version tests, five independent boundary methods and an owned local prepare/check/read/ack/replay flow. The release-authority smoke test now checks the actual VERSION bytes and hash instead of pinning the initial release number.
+- Clarified unknown-version diagnosis and footer reasons, distinguishing legacy task history, current checkout observation, failed checks and actual applied release without rewriting historical records. Source publication does not update other clones or certify other apps' state.
 
 ## 0.0.4 — compatible explicit Stop routing and safe reasons; no tagged release
 
