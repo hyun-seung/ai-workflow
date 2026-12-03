@@ -314,6 +314,9 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
                 measurements.append({"line": n, "time": timestamp(row.get("timestamp")),
                                      "values": values, "issue": issue,
                                      "last_values": last_values, "last_issue": last_issue})
+                if 'info' in p and p['info'] is None:
+                    # Preserve this observation and its provenance, including as a baseline.
+                    measurements[-1]['explicit_info_null'] = True
             elif kind == 'event_msg' and p.get('type') in {'task_started', 'task_complete', 'turn_aborted'}:
                 boundaries.append(dict(line=n, time=timestamp(row.get('timestamp')),
                                        kind=p['type'], turn_id=label(p.get('turn_id'))))

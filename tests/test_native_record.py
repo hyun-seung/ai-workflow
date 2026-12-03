@@ -79,6 +79,36 @@ class NativeRecordTests(unittest.TestCase):
         self.assertFalse(result['live_state_verified'])
         self.assertFalse(result['task_acceptance_evaluated'])
 
+    def test_explicit_null_parser_marker_retains_provenance_only(self):
+        normal = nr.read_session(self.project, self.source, 'session_example')['measurements'][0]
+        self.assertNotIn('explicit_info_null', normal)
+        for payload, marked in [(dict(type='token_count', info=None), True),
+                                (dict(type='token_count'), False),
+                                (dict(type='token_count', info={}), False)]:
+            self.rows[3] = event('event_msg', payload); self.save()
+            sample = nr.read_session(self.project, self.source, 'session_example')['measurements'][0]
+            self.assertEqual(sample.get('explicit_info_null', False), marked)
+            self.assertEqual(sample['line'], 4)
+            self.assertEqual(sample['time'], normal['time'])
+            self.assertIsNone(sample['values'])
+            self.assertNotIn('payload', sample)
+
+    def test_cli_leading_null_and_hidden_increment(self):
+        from test_dispatch_usage import boundary, count
+        self.rows = [self.meta, boundary('task_started'), context(), assigned(),
+                     event('event_msg', dict(type='token_count', info=None)), count(), boundary('task_complete')]
+        self.save()
+        run = self.cli(); self.assertEqual(run.returncode, 0, run.stderr)
+        value = json.loads(self.output.read_text())['dispatch_usage']
+        self.assertEqual(value['status'], 'measured')
+        self.assertEqual(value['measurements']['total_tokens'], 120)
+        self.output = self.output.with_name('negative.json')
+        self.rows[5] = count((200, 40, 140, 10), (100, 20, 70, 5)); self.save()
+        run = self.cli(); self.assertEqual(run.returncode, 0, run.stderr)
+        value = json.loads(self.output.read_text())['dispatch_usage']
+        self.assertEqual(value['issues'], ['counter_increment_mismatch'])
+        self.assertEqual(value['measurements'], {})
+
     def test_modern_generated_prose_is_not_a_command(self):
         text = self.rows[2]['payload']['content'][0]['text']
         text = text.replace('=== CLI COMMANDS ===', '# Add --files-modified only with real values; do not pass --task-id and --dispatch-id here.\n=== CLI COMMANDS ===')

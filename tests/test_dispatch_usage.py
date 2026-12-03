@@ -46,6 +46,88 @@ class DispatchUsageTests(unittest.TestCase):
         return [boundary('task_started', 'turn_two'), context(), assigned('task_two', 'ctx_two'),
                 count((300, 50, 200, 10), (200, 30, 130, 5)), boundary('task_complete', 'turn_two')]
 
+    def test_leading_explicit_null_compatibility(self):
+        normal = self.inspect()['dispatch_usage']
+        for size in (1, 3):
+            self.rows = [self.meta] + copy.deepcopy(self.first)
+            self.rows[4:4] = [event('event_msg', dict(type='token_count', info=None)) for _ in range(size)]
+            value = self.inspect()['dispatch_usage']
+            self.assertEqual(value['status'], 'measured')
+            self.assertEqual(value['measurements'], normal['measurements'])
+            self.assertEqual(value['baseline'], normal['baseline'])
+            interval = {k: value['interval'][k] for k in ('native_turn_id', 'start_line', 'assignment_line', 'end_line')}
+            self.assertEqual(self.inspect(selected_interval=interval)['dispatch_usage'], value)
+
+    def test_null_prefix_shared_coordinator_and_v4_followup_route(self):
+        from native_turn_record import collect_turn, collect_worker_followup
+        null = event('event_msg', dict(type='token_count', info=None))
+        message = event('response_item', dict(type='message', role='user', content=[]))
+        self.rows += [boundary('task_started', 'turn_two'), context(), message, null,
+                      count((160, 30, 100, 7), (60, 10, 30, 2)), boundary('task_complete', 'turn_two')]
+        self.inspect(selected_interval=dict(native_turn_id='turn_one', start_line=2, assignment_line=4, end_line=6))
+        data = nr.read_session(self.root, self.source, 'session_example')
+        messages = [dict(line=9, sha256=data['user_lines'][-1]['content_sha256'])]
+        proxy = dict(schema_version=2, scope='single_work', request_id='request_example',
+                     actor_id='actor_example', task_id='task_example', role='coordinator',
+                     native_turn_id='turn_two', messages=messages)
+        self.assertEqual(collect_turn(data, proxy)['measurements']['total_tokens'], 70)
+        binding = dict(schema_version=1, kind='worker_followup', scope='single_work',
+                       request_id='request_example', operation_id='operation_example', task_id='task_example',
+                       dispatch_id='ctx_example', run_id='run_example', actor_id='actor_example', role='backend',
+                       project=str(self.root), source_path=str(self.source), session_id='session_example',
+                       native_turn_id='turn_two', assignment=dict(line=4, sha256=data['user_lines'][0]['content_sha256']),
+                       messages=messages)
+        operation = dict(state='bound', request_id='request_example', task_id='task_example',
+                         dispatch_id='ctx_example', run_id='run_example', plan=dict(agent='codex',
+                         project=str(self.root), usage_collection=dict(actor_id='actor_example', role='backend')))
+        value = collect_worker_followup(data, binding, operation)
+        self.assertEqual((value['version'], value['scope'], value['measurements']['total_tokens']), (4, 'worker_followup', 70))
+        self.rows.insert(-1, null); self.inspect(selected_interval=dict(native_turn_id='turn_one', start_line=2, assignment_line=4, end_line=6))
+        data = nr.read_session(self.root, self.source, 'session_example')
+        self.assertEqual(collect_turn(data, proxy)['issues'], ['invalid_dispatch_counter'])
+        with self.assertRaisesRegex(ValueError, 'worker_followup_message_binding_mismatch'):
+            collect_worker_followup(data, binding, operation)
+
+    def test_null_prefix_does_not_hide_errors_or_invent_zero(self):
+        null = event('event_msg', dict(type='token_count', info=None))
+        original = copy.deepcopy(self.rows)
+        for info in ({}, [], 12, 'bad', {'total_token_usage': {}},
+                     {'last_token_usage': count()['payload']['info']['last_token_usage']}):
+            self.rows = copy.deepcopy(original)
+            self.rows.insert(4, event('event_msg', dict(type='token_count', info=info)))
+            self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['invalid_dispatch_counter'])
+        self.rows = copy.deepcopy(original)
+        self.rows.insert(4, event('event_msg', dict(type='token_count')))
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['invalid_dispatch_counter'])
+        self.rows = copy.deepcopy(original); self.rows[4:5] = [null, null]
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['missing_dispatch_usage'])
+        self.rows = copy.deepcopy(original); self.rows.insert(-1, null)
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['invalid_dispatch_counter'])
+        self.rows = copy.deepcopy(original); self.rows.insert(4, null)
+        self.rows[5] = count((200, 40, 140, 10), (100, 20, 70, 5))
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['counter_increment_mismatch'])
+        for parts in ((True, 20, 0, 0), (-1, 20, 0, 0), (10, 20, 11, 0)):
+            self.rows[5] = count(parts)
+            self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['invalid_dispatch_counter'])
+
+    def test_null_prefix_preserves_baselines_and_boundaries(self):
+        null = event('event_msg', dict(type='token_count', info=None))
+        self.rows += self.followup(); self.rows.insert(-2, null)
+        self.assertEqual(self.inspect(task_id='task_two', dispatch_id='ctx_two')['dispatch_usage']['measurements']['total_tokens'], 230)
+        self.rows[0]['payload']['forked_from_id'] = 'parent'
+        self.assertEqual(self.inspect(task_id='task_two', dispatch_id='ctx_two')['dispatch_usage']['measurements']['total_tokens'], 230)
+        self.rows[4] = null
+        self.assertEqual(self.inspect(task_id='task_two', dispatch_id='ctx_two')['dispatch_usage']['issues'], ['invalid_baseline'])
+        self.rows = [copy.deepcopy(self.meta)] + copy.deepcopy(self.first)
+        self.rows[0]['payload']['forked_from_id'] = 'parent'; self.rows.insert(4, null)
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['initial_baseline_unknown'])
+        self.rows[0]['payload'].pop('forked_from_id'); self.rows.pop()
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['native_turn_not_closed'])
+        self.rows = [self.meta] + copy.deepcopy(self.first); self.rows.insert(3, null)
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['usage_before_assignment'])
+        self.rows = [self.meta] + copy.deepcopy(self.first); self.rows.append(null)
+        self.assertEqual(self.inspect()['dispatch_usage']['issues'], ['usage_outside_native_turn'])
+
     def test_selected_original_stable_after_unbound_append_and_strict_default(self):
         first = self.inspect()['dispatch_usage']
         interval = {k:first['interval'][k] for k in ('native_turn_id','start_line','assignment_line','end_line')}

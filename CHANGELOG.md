@@ -4,6 +4,13 @@
 
 No additional release notes yet.
 
+## 0.1.2 — leading empty usage notification compatibility; no tagged release
+
+- Distinguish explicit `token_count.info:null` notifications from malformed counters. Only a leading prefix inside a validated closed turn is skipped before its first real counter; missing usage stays unavailable and existing baseline, increment, subset and ownership checks remain strict.
+- Verified 80 focused methods and an independent 24-case review including four actual synthetic CLI runs, retaining initial failures and the targeted timestamp-expectation correction.
+- Recovered one previously received worker Stop through clone import/replay/restore and actual import/replay. One usage event and its separate profile observation were added without duplicates or changes to prior records, source or historical failed verdicts.
+- All ten registered workers for that selected request now have collected receipts. Four unassociated receipts and coordinator/approval coverage remain unmeasured; this is not complete request coverage or a savings claim.
+
 ## 0.1.1 — native default followup profile compatibility; no tagged release
 
 - Explicit worker followup collection preserves observed null requested model/effort as no override, while requiring every explicit request and actual effective/selected-context profile to match expectations.

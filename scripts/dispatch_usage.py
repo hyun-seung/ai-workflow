@@ -116,7 +116,13 @@ def measure_window(result, session_id, start, terminal, binding_line, boundaries
         result['baseline'] = dict(line=None, time=None, values=previous, method='zero_reconciled_with_first_usage')
     totals = dict.fromkeys(FIELDS, 0)
     seen_new = False
+    counter_seen = False
     for sample in current:
+        # Only a leading explicit-null notification inside this validated window
+        # is a non-counter. Never filter the source or replace a prior baseline.
+        if not counter_seen and sample.get('explicit_info_null') is True:
+            continue
+        counter_seen = True
         if sample['issue'] or sample['values'] is None:
             return stop('invalid_dispatch_counter')
         value, last = sample['values'], sample['last_values']
@@ -147,6 +153,8 @@ def measure_window(result, session_id, start, terminal, binding_line, boundaries
             seen_new = True
             result['increments'].append(dict(line=sample['line'], time=sample['time'], values=delta))
         previous = dict(value)
+    if not counter_seen:
+        return stop('missing_dispatch_usage')
     if not seen_new:
         return stop('no_new_usage_measurement')
     for detail, primary in [('cached_input_tokens', 'input_tokens'), ('reasoning_output_tokens', 'output_tokens')]:
