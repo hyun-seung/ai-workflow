@@ -4,6 +4,12 @@
 
 No additional release notes yet.
 
+## 0.5.0 — instruction-role discovery; no tagged release
+
+- Added optional `request_router.py catalog --include-guidance` to expose instruction-only document roles separately from configured execution profiles. Default output, routing eligibility, models and native execution boundaries remain unchanged.
+- Verified 29 focused routing methods, actual catalog/route CLI boundaries and byte-identical default catalog output against the previous committed implementation. Role summaries expose references without loading instruction bodies; malformed references and invented profile fields reject.
+- Updated remaining priorities around measurement coverage, real-work efficiency, consumer version adoption and demand-driven supported execution paths. Business-document trials remain deferred to future actual tasks and user-supplied revisions.
+
 ## 0.4.0 — business document author and editor; no tagged release
 
 - Added the `office-author` role and discoverable role skill for business spreadsheets, reports and forms. Preserve templates and business rules, remove duplicated explanation and evidence, and verify calculations and rendered output with the environment's available format skill.

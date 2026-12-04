@@ -214,6 +214,61 @@ class RoutingTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
+    def test_guidance_catalog_is_opt_in_and_does_not_enable_routing(self):
+        command = [sys.executable, str(ROOT / 'scripts/request_router.py'), 'catalog']
+        original = subprocess.run(command, capture_output=True, cwd=ROOT)
+        expanded = subprocess.run(command + ['--include-guidance'], capture_output=True, cwd=ROOT)
+        self.assertEqual((original.returncode, expanded.returncode), (0, 0))
+        before, after = json.loads(original.stdout), json.loads(expanded.stdout)
+        guidance = after.pop('guidance_roles')
+        self.assertEqual(after, before)
+        self.assertEqual(set(guidance), {'technical-writer', 'office-author'})
+        for name, row in guidance.items():
+            self.assertNotIn(name, before['roles'])
+            self.assertFalse(row['executable'])
+            self.assertFalse(row['runtime_support_verified'])
+            self.assertEqual(row['application'], 'current_ai_instructions')
+            self.assertNotIn('model', row)
+            self.assertNotIn('effort', row)
+            self.assertTrue(all(Path(p).is_file() for p in row['instructions']))
+        rejected = subprocess.run([sys.executable, str(ROOT / 'scripts/request_router.py'),
+                                   'route', '--include-guidance'], input=b'', capture_output=True, cwd=ROOT)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertEqual(rejected.stdout, b'')
+        self.assertEqual(rejected.stderr, b'request_router: invalid input or configuration\n')
+        with self.assertRaisesRegex(ValueError, 'unknown_role'):
+            router.route(request(analysis=recommend(role='office-author')), router.load_catalog)
+
+    def test_guidance_reads_metadata_only(self):
+        original = Path.read_text
+        def read(path, *args, **kwargs):
+            if path.suffix == '.md':
+                raise AssertionError('guidance body loaded')
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', read):
+            self.assertIn('office-author', router.guidance_catalog())
+
+    def test_guidance_rejects_malformed_or_escaping_metadata(self):
+        base = dict(version=1, guidance_roles={'office-author': dict(
+            summary='업무 문서 편집', instructions=['roles/office-author.md'])})
+        for value in (None, [], True, dict(version=True),
+                      dict(version=1, guidance_roles=[])):
+            with self.subTest(value=value), patch.object(Path, 'read_text', return_value=json.dumps(value)):
+                with self.assertRaises(ValueError):
+                    router.guidance_catalog()
+        for paths in ([], ['../private/secret'], ['/private/secret'], ['VERSION'],
+                      ['roles/no-such-role.md'], ['roles/office-author.md'] * 2):
+            value = copy.deepcopy(base)
+            value['guidance_roles']['office-author']['instructions'] = paths
+            with self.subTest(paths=paths), patch.object(Path, 'read_text', return_value=json.dumps(value)):
+                with self.assertRaises((ValueError, OSError)):
+                    router.guidance_catalog()
+        value = copy.deepcopy(base)
+        value['guidance_roles']['office-author']['model'] = 'invented-profile'
+        with patch.object(Path, 'read_text', return_value=json.dumps(value)):
+            with self.assertRaises(ValueError):
+                router.guidance_catalog()
+
     def run_cli(self, raw):
         return subprocess.run([sys.executable, str(ROOT / 'scripts/request_router.py'), 'route'],
                               input=raw, capture_output=True, cwd=ROOT)

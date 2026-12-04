@@ -8,10 +8,18 @@
 
 ```sh
 python3 scripts/request_router.py catalog
+python3 scripts/request_router.py catalog --include-guidance
 python3 scripts/request_router.py route < examples/request-route.json
 ```
 
 `catalog`는 `routing-catalog.json`의 짧은 책임 설명과 `workflow.json`의 실행 프로필을 합쳐 반환한다. 역할별 Markdown 본문은 읽지 않는다. `--project /path/to/project`, `--local-config /path/to/config.json`으로 기존 실행 설정의 병합 규칙을 사용할 수 있다. 별도 라우팅 설정을 `harness.json`에 추가하지 않는다. 프로필은 설정된 시작 제안이며 현재 대화의 실제값·계정 접근·최적 설정·모델별 effort 지원을 보장하지 않는다.
+
+선택적 `--include-guidance`는 `guidance_roles`에 technical-writer·office-author의 짧은 설명과
+공통 checkout의 실제 지침 경로를 별도로 반환한다. 본문은 읽지 않으며 모델·effort를 만들지
+않는다. 해당 항목은 `application=current_ai_instructions`, `executable=false`,
+`runtime_support_verified=false`다. 현재 AI가 해당 지침을 읽고 적용하는 역할이며 실행 프로필이
+아니다. 기본 catalog 출력과 route의 허용 역할·잠금·승인·실행 경계는 유지한다. 이 옵션은
+catalog에만 허용하고, 실행할 때마다 조회하는 필수 절차로 추가하지 않는다.
 
 `route`는 stdin의 최대 32 KiB JSON을 받아 압축 JSON 하나를 stdout에 출력한다. 요청 원문을 입력 필드로 요구하지 않으며 내부 로그를 저장하지 않는다. 오류는 원문·개인 경로를 출력하지 않고 종료 2, 정상적인 판정은 종료 0이다. 결과도 외부로 공개하기 전에 입력한 메타데이터·이유에 민감한 내용이 없는지 확인한다.
 

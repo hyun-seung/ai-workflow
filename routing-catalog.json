@@ -11,5 +11,15 @@
     "learning-concepts": "튜터용 핵심 사실·예시·원리 준비",
     "learning-visuals": "확정 개념의 메모·마인드맵·도식 준비",
     "learning-connections": "튜터용 연관 질문·답변·공식 근거 준비"
+  },
+  "guidance_roles": {
+    "technical-writer": {
+      "summary": "README·API 가이드·ADR의 근거 조사와 기술 문서 변경",
+      "instructions": ["roles/technical-writer.md", ".agents/skills/ai-role-technical-writer/SKILL.md"]
+    },
+    "office-author": {
+      "summary": "업무용 Excel·보고서·서식의 양식 보존과 간결한 내용/배치 편집",
+      "instructions": ["roles/office-author.md", ".agents/skills/ai-role-office-author/SKILL.md"]
+    }
   }
 }

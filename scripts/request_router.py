@@ -89,6 +89,43 @@ def validate_target(target, current, settings, catalog):
     return violations
 
 
+def guidance_catalog():
+    """Explicit instruction references only; never execution profiles or body loading."""
+    data = json.loads((ROOT / 'routing-catalog.json').read_text(), object_pairs_hook=unique)
+    if type(data) is not dict or type(data.get('version')) is not int or data['version'] != 1:
+        raise ValueError('invalid_guidance_catalog')
+    roles = data.get('guidance_roles', {})
+    if type(roles) is not dict or len(roles) > 16:
+        raise ValueError('invalid_guidance_roles')
+    result = {}
+    for name, entry in roles.items():
+        identifier(name)
+        obj(entry, {'summary', 'instructions'}, 'guidance_role')
+        if set(entry) != {'summary', 'instructions'}:
+            raise ValueError('incomplete_guidance_role')
+        summary = short(entry['summary'], 'guidance_summary', 100)
+        paths = entry['instructions']
+        if type(paths) is not list or not 1 <= len(paths) <= 4:
+            raise ValueError('invalid_guidance_instructions')
+        resolved = []
+        for raw in paths:
+            short(raw, 'guidance_path', 256)
+            relative = Path(raw)
+            if (relative.is_absolute() or '..' in relative.parts or
+                    not (raw.startswith('roles/') or raw.startswith('.agents/skills/'))):
+                raise ValueError('invalid_guidance_path')
+            path = (ROOT / relative).resolve(strict=True)
+            if not path.is_relative_to(ROOT.resolve()) or not path.is_file():
+                raise ValueError('invalid_guidance_path')
+            resolved.append(str(path))
+        if len(set(resolved)) != len(resolved):
+            raise ValueError('duplicate_guidance_path')
+        result[name] = dict(summary=summary, instructions=resolved,
+                            application='current_ai_instructions', executable=False,
+                            runtime_support_verified=False)
+    return result
+
+
 def missing_input(analysis):
     if not isinstance(analysis, dict) or 'needs_input' not in analysis:
         return False
@@ -187,12 +224,17 @@ def main(argv=None):
     parser.add_argument('command', choices=('catalog', 'route'))
     parser.add_argument('--project', type=Path, default=ROOT)
     parser.add_argument('--local-config', type=Path)
+    parser.add_argument('--include-guidance', action='store_true')
     args = parser.parse_args(argv)
     try:
         loader = lambda: load_catalog(args.project, args.local_config)
         if args.command == 'catalog':
             output = dict(version=1, profiles='configured_not_runtime_verified', roles=loader())
+            if args.include_guidance:
+                output['guidance_roles'] = guidance_catalog()
         else:
+            if args.include_guidance:
+                raise ValueError('guidance_is_catalog_only')
             raw = sys.stdin.buffer.read(MAX_INPUT + 1)
             if len(raw) > MAX_INPUT:
                 raise ValueError('input_too_large')
