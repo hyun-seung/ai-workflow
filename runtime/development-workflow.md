@@ -475,6 +475,8 @@ report는 `code_quality_complete`, `profile_verification`(pass/fail/unverified),
 
 ## 명시 기술 설계 계약 v1
 
+판단과 검토는 [설계 검토 방법](design-review.md)을 따른다. 원래 요구·현재 코드에서 검토 기준을 먼저 세우고 중요한 주장의 반례·근거를 확인한다. 다음 새 설계의 운영 지침이며 아래 스키마·지원 조합·순차 의존성·실행 한도나 기존 동결 이력을 바꾸지 않는다.
+
 현재 AI가 원래 요구사항·현재 코드·사용자 선택으로 위험을 판단하고 `Entry.enter(..., technical_design=selection)` 또는 `Controller.begin(..., technical_design=selection)`을 명시 호출한다. CLI는 기존 `development_workflow.py entry|begin --input <JSON>`의 동일 키를 쓴다. 자동 분류 모델·launcher·scheduler·앱 가로채기는 없다. 생략은 기존 경로이며 설계 검토 인증이 아니다. 직접 처리 선택을 유지하고 필수 검토와의 충돌을 보고한다.
 
 selection의 정확한 키는 `version:1, mode:"required"|"low_risk", reason, triggers, user_control, artifact, readiness`다. reason/user_control은 근거와 실제 사용자 지시 참조의 bounded text다. triggers는 중복 없는 `structure, authorization, data_integrity, external_contract, failure_recovery`의 부분집합이며 하나라도 있으면 required다. 중요한 새 구조·권한·데이터 무결성·외부 계약·실패 복구 변경은 required를 선택한다. low_risk는 triggers=[]/artifact=null로 직접·자체 검사 규모를 유지한다. readiness는 원래 AC 전체를 키로 가지며 각 값은 `{method, role, prepared_input}`다. role은 architect/backend/verifier, 나머지는 구체적인 관측 방법과 준비된 입력·fixture·record 참조다. unknown/unverified/pending/none은 준비 누락으로 거절한다. 프로그램은 선언의 범위·연결을 검증하며 실행 가능성의 의미적 판단은 현재 AI가 책임진다.

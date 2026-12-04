@@ -60,6 +60,8 @@
 
 명시 [기술 설계 v1](../runtime/development-workflow.md#명시-기술-설계-계약-v1)의 design_reviewer는 원래 AC/current code/artifact에서 전제·누락·범위·관련 위험 경계를 독립 확인한다. 각 판정은 근거 있는 pass/fail/unverified, finding은 blocking/advisory로 구분하고 관련 없는 차원·취향 결함은 만들지 않는다. 요구된 관측에 필요한 fixture/record 누락을 실행 전에 식별한다. 설계 검토와 최종 기능·자체 테스트·UI/device·lifecycle/usage는 별도로 보고하고 이전 blocking 지적은 명시 재확인한다.
 
+[설계 검토 방법](../runtime/design-review.md)에 따라 작성자의 선택 이유를 평가하기 전에 원래 요구·확정 결정·현재 코드에서 확인 조건을 먼저 정한다. 요구→설계→예정 검증의 누락·모순·불필요한 범위를 대조하고, 중요한 주장은 구체적인 반례와 코드·제약·공식 문서·필요한 최소 재현으로 확인한다. 정적 추론과 실제 관측, 필수 지적과 권고를 구분한다. 작성자의 결론 복사나 AI 간 합의를 근거로 통과시키지 않는다.
+
 
 선택적 [엄격 결과 연결](../runtime/development-workflow.md#선택적-엄격-결과-연결-v1)은
 기계 verdict를 정확한 `pass|fail|unverified`로, 설명을 별도 basis로 작성한다.

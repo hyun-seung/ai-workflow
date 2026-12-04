@@ -66,5 +66,7 @@
 
 새 기술 구조·권한·데이터·외부 계약·복구 변경의 명시 opt-in은 [기술 설계 계약](runtime/development-workflow.md#명시-기술-설계-계약-v1)을 따른다. 현재 AI가 근거·risk triggers·사용자 선택·검증 준비를 기록하며 required에서는 실제 별도 설계 작성/독립 검토 뒤 구현을 예약한다. UI 시안과 최종 기능 검토는 별개이며 생략한 기존 경로를 설계 검토 완료로 표현하지 않는다.
 
+다음 새 설계의 [검토 방법](runtime/design-review.md)은 원래 요구·현재 코드에서 먼저 기준을 세우고 중요한 주장에 반례·실제 근거를 대조한다. 작은 변경의 자체 점검과 같은 모델의 별도 세션 검토를 구분하며 다른 모델을 기본 호출하지 않는다. 수정 재검토는 원래 한도·필수 지적·변경 영향에 맞추고 AI 간 합의를 정확성 증명으로 쓰지 않는다.
+
 
 새 eligible 일반 developer/reviewer 및 unplanned Batch 요청에는 현재 AI가 admission 전에 `result_requirement="required"`를 선택·고정하고 역할에 typed result report 제출 책임을 전달한다. 지원하지 않는 조합은 알리고 unchecked fallback으로 바꾸지 않는다. 직접/작은 요청과 과거 omitted 요청은 유지하며 앱 자동 가로채기가 아니다. 상세 API는 runtime/development-workflow.md를 따른다.

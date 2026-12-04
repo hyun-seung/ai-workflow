@@ -4,6 +4,11 @@
 
 No additional release notes yet.
 
+## 0.5.2 — evidence-based design review guidance; no tagged release
+
+- Strengthened next-task design review guidance: derive review criteria from original requirements and current code before evaluating the author's rationale, trace requirements through design and planned verification, and assess important claims with concrete failure scenarios and relevant evidence. Distinguish same-context self-checks from separate review sessions, bound correction reviews to original budgets and affected scope, and reserve other-model/expert reviews for justified needs. No execution schema, native adapter, model default or frozen task history changed; guidance effectiveness and token savings remain unmeasured.
+- Connected the shared guide to entry, architect, verifier and coordinator instructions. Configuration, local links and release-version checks were self-checked; no new native design-chain trial or independent behavioral validation is claimed.
+
 ## 0.5.1 — preserve continuous approved goals; no tagged release
 
 - Clarified continuous execution of an approved overall goal: stage completion, plan updates and follow-up explanations do not end an actionable implementation request. Continue ready authorized work, preserve explicit report-only/stop requests and genuine blockers, and follow native asynchronous wait requirements without repeated permission prompts. This is guidance, not an automatic resume hook.
