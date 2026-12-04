@@ -4,6 +4,11 @@
 
 No additional release notes yet.
 
+## 0.5.1 — preserve continuous approved goals; no tagged release
+
+- Clarified continuous execution of an approved overall goal: stage completion, plan updates and follow-up explanations do not end an actionable implementation request. Continue ready authorized work, preserve explicit report-only/stop requests and genuine blockers, and follow native asynchronous wait requirements without repeated permission prompts. This is guidance, not an automatic resume hook.
+- Connected the short entry guidance, coordinator role and shared final-response decision criteria. Local links and boundaries were self-reviewed; actual continuation in an existing app conversation requires separate observation.
+
 ## 0.5.0 — instruction-role discovery; no tagged release
 
 - Added optional `request_router.py catalog --include-guidance` to expose instruction-only document roles separately from configured execution profiles. Default output, routing eligibility, models and native execution boundaries remain unchanged.
