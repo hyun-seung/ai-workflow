@@ -4,6 +4,13 @@
 
 No additional release notes yet.
 
+## 0.4.0 — business document author and editor; no tagged release
+
+- Added the `office-author` role and discoverable role skill for business spreadsheets, reports and forms. Preserve templates and business rules, remove duplicated explanation and evidence, and verify calculations and rendered output with the environment's available format skill.
+- Connected common request guidance, coordinator handoff and external-skill role filtering. Current-AI role application remains separate from native execution stages and model settings; installed format capabilities must be checked in the actual environment.
+- Clarified parallel scheduling tradeoffs: bundle small related changes and compatible final reviews, parallelize prepared independent critical-path work, and distinguish shorter elapsed time from increased worker tokens. Existing quotas, frozen plans and required reviews remain intact.
+- Role filtering, configuration, links and skill metadata were checked. Actual workbook quality and user revision patterns will be assessed during future authorized document work; no trial workbook, causal savings or app-wide automation is claimed.
+
 ## 0.3.0 — explicit local experience recall; no tagged release
 
 - Added optional read-only `recall` API/CLI for a bounded list of pinned experience records. Exact domain/task-type/claim matching, fresh assessment against explicitly allowed summaries, stable ordering and omission counts keep retrieval small and auditable.

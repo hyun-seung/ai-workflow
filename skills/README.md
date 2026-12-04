@@ -29,6 +29,7 @@ python3 scripts/skill_catalog.py select --role frontend --tag web --tag react-we
 | 프론트엔드 | Web 지침, React 또는 React Native 규칙, Expo 시스템; 필요 시 polish/harden·break-ui·debugging | 구현, 자체 테스트·실제 화면·연동 범위, 남은 차이 |
 | 백엔드 | 오류 분석에 systematic-debugging의 재현·가설·원인 추적. API 계약은 `--tag api` 후보의 오류·입력 경계·호환성 지침. 언어·DB 스킬은 프로젝트 스택 확인 후 추가 | API·데이터 변경, 권한·오류·동시성 등 영향 검증 |
 | 검증자 | break-ui, Web 지침, 필요한 Impeccable audit. 원래 요구사항에서 독립 판정 | AC별 통과/실패/미검증, 재현·대상 버전·증거 |
+| 업무 문서 작성·편집자 | [역할 스킬](../.agents/skills/ai-role-office-author/SKILL.md)과 실제 환경의 Spreadsheets/Documents 등 해당 형식 스킬. 기존 양식·간결한 편집·계산/출력 확인 | 최종 파일, 실제 검사와 남은 제한; 업무 원본/선호는 비공개 |
 
 디자이너는 제품 선택을, 개발자는 구현과 자체 수정을, 검증자는 누락·연동과 증거를 담당한다. 작은 작업은 한 에이전트가 수행할 수 있다. 별도 역할·스킬이 별도 에이전트 실행 권한을 뜻하지 않는다.
 

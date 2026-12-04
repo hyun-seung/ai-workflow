@@ -76,6 +76,18 @@ class SkillCatalogTests(unittest.TestCase):
         after = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
 
+    def test_office_author_selection_requires_matching_installed_role(self):
+        code, output = self.call("select", "--role", "office-author")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["skills"], [])
+        self.entry["spec"]["roles"] = ["office-author"]
+        self.state["skills"]["sample"] = self.entry
+        self.write("local/role-skills/registry.json", self.state)
+        code, output = self.call("select", "--role", "office-author", "--tag", "web")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["skills"][0]["id"], "sample")
+        self.assertEqual(json.loads(self.call("select", "--role", "frontend", "--tag", "web")[1])["skills"], [])
+
     def test_dirty_skill_is_preserved_and_retirement_fails(self):
         path = self.root / self.entry["location"] / "SKILL.md"
         path.write_text(path.read_text() + "\nUSER CHANGE")
