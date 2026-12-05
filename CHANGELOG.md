@@ -4,6 +4,11 @@
 
 No additional release notes yet.
 
+## 0.5.3 — shared change-quality guidance; no tagged release
+
+- Consolidated quality criteria for PRs, documentation, code, comments, tests and reports in one shared guide, referenced by authoring roles, task templates and submission checks. Preserve necessary contracts and distinguish required corrections from optional style advice.
+- Configuration, added local references, release authority and documentation diffs were checked locally. These are instructions within existing review duties; no new automatic gate, AI detector or model invocation was added.
+
 ## 0.5.2 — evidence-based design review guidance; no tagged release
 
 - Strengthened next-task design review guidance: derive review criteria from original requirements and current code before evaluating the author's rationale, trace requirements through design and planned verification, and assess important claims with concrete failure scenarios and relevant evidence. Distinguish same-context self-checks from separate review sessions, bound correction reviews to original budgets and affected scope, and reserve other-model/expert reviews for justified needs. No execution schema, native adapter, model default or frozen task history changed; guidance effectiveness and token savings remain unmeasured.
