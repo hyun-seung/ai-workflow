@@ -4,6 +4,12 @@
 
 No additional release notes yet.
 
+## 0.6.0 — forward operation usage collection; no tagged release
+
+- Added explicit operation-scoped usage opt-in for new registered Orca/Codex starts, pre-invoke readiness checks, original Stop anchoring and later closed-turn collection. Preserve ownership checks and legacy behavior; keep declared source aliases and observed canonical provenance bound in immutable metadata.
+- Verified the affected hook and recovery suites (80 distinct methods), reused unchanged guard evidence, and completed four independent synthetic review methods. A real two-turn Mac Orca/Codex operation exercised the account sessions alias: both turns were collected automatically, clone import/replay and actual receipt replay did not duplicate usage, and prior DB rows remained unchanged. Native release and original policy restoration were verified separately.
+- Collection requires explicit registration, opt-in and an installed, delivering hook. Historical failures remain preserved; coordinator, approval and unsupported-provider coverage is incomplete. This does not enable all-session collection, install hooks globally or establish token savings.
+
 ## 0.5.3 — shared change-quality guidance; no tagged release
 
 - Consolidated quality criteria for PRs, documentation, code, comments, tests and reports in one shared guide, referenced by authoring roles, task templates and submission checks. Preserve necessary contracts and distinguish required corrections from optional style advice.

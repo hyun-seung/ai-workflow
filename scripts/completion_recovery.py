@@ -82,8 +82,15 @@ def collected(config, key, row, op, store):
     if not isinstance(record, dict): raise ValueError('invalid_saved_metadata')
     usage = record.get('dispatch_usage')
     validate_usage(usage)
+    if 'usage_forward' in op['plan'] or usage['version'] == 4:
+        hook.saved_record(config, row['binding']['event'], row['operation_id'], op, record)
+        if usage['version'] == 4:
+            anchor = hook.original_anchor(config, row['operation_id'], op)
+            if anchor is None: raise ValueError('usage_forward_anchor_missing')
+            if any(anchor[0][k] != row['binding']['event'][k] for k in ('session_id','transcript_path')):
+                raise ValueError('usage_forward_receipt_mismatch')
     event = row['binding']['event']; collection = op['plan']['usage_collection']
-    if (usage['scope'] != 'dispatch' or usage['request_id'] != op['request_id'] or
+    if (usage['scope'] not in ('dispatch', 'worker_followup') or usage['request_id'] != op['request_id'] or
             usage['role'] != collection['role'] or usage['task_id'] != op['task_id'] or
             usage['dispatch_id'] != op['dispatch_id'] or usage['session_id'] != event['session_id'] or
             usage['interval']['native_turn_id'] != event['turn_id'] or
@@ -97,6 +104,10 @@ def collected(config, key, row, op, store):
                     detail=dict(version=1, task_title=collection['task_title'], usage=usage))
     actual = json.loads(found[0]); actual.pop('detail_sha256', None)
     if actual != expected: raise ValueError('usage_database_binding_or_value_mismatch')
+    validate_event(actual)
+    if usage['version'] == 4:
+        from trace_usage import validate_store
+        validate_store(store, actual)
 
 
 def pending(config, key, row):
@@ -178,8 +189,12 @@ def retryable_pending(config, key, row, op):
     snapshot = row['snapshot']
     if not isinstance(snapshot, dict): raise ValueError('invalid_saved_metadata')
     usage = snapshot.get('dispatch_usage'); validate_usage(usage)
+    if 'usage_forward' in op['plan'] or usage['version'] == 4:
+        hook.saved_record(config, row['binding']['event'], row['operation_id'], op, snapshot)
+        if usage['version'] == 4 and hook.original_anchor(config, row['operation_id'], op) is None:
+            raise ValueError('usage_forward_anchor_missing')
     event = row['binding']['event']; collection = op['plan']['usage_collection']
-    if (usage['scope'] != 'dispatch' or usage['request_id'] != op['request_id'] or
+    if (usage['scope'] not in ('dispatch', 'worker_followup') or usage['request_id'] != op['request_id'] or
             usage['role'] != collection['role'] or usage['task_id'] != op['task_id'] or
             usage['dispatch_id'] != op['dispatch_id'] or usage['session_id'] != event['session_id'] or
             usage['interval']['native_turn_id'] != event['turn_id']):
@@ -282,6 +297,16 @@ def inspect(config, request_id=None):
         operations.append(dict(operation_id=oid, request_id=item['operation']['request_id'], status=status,
                                reason='no_received_stop_receipt' if status == 'missing' else 'launch_not_confirmed' if status == 'not_ready' else None,
                                received_receipts=len(observed)))
+        if 'usage_forward' in item['operation']['plan']:
+            anchor_status = 'missing'
+            try:
+                anchor = hook.original_anchor(config, oid, item['operation'])
+                if anchor:
+                    anchor_key = digest(dict(session=anchor[0]['session_id'], turn=anchor[0]['turn_id']))
+                    anchor_status = 'verified' if any(r['receipt_key'] == anchor_key and r['status'] == 'collected' for r in observed) else 'pending'
+            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error): anchor_status = 'pending'
+            operations[-1].update(collection_scope='operation', hook_delivery='unverified',
+                collection_boundary='original_anchor_and_received_closed_worker_Stop_only', original_stop_status=anchor_status)
     counts = {name:sum(o['status'] == name for o in operations) for name in ('collected', 'pending', 'missing', 'not_ready', 'needs_attention')}
     state = 'no_registered_operations' if not operations and not errors and not coordinator_errors else 'attention_required' if errors or coordinator_errors or any(o['status'] != 'collected' for o in operations) else 'observed_receipts_verified'
     request_state = 'no_registered_operations' if not operations and not coordinator_errors else 'attention_required' if coordinator_errors or any(
@@ -328,7 +353,7 @@ def retry(config, operation_id, key):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = hook.Parser(description=__doc__)
     parser.add_argument('--config', required=True)
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('status'); p.add_argument('--request-id')

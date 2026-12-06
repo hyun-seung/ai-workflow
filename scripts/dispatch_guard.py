@@ -466,7 +466,14 @@ def invoke_stop(cli, project, dispatch_id):
     return receipt, result.returncode
 
 
-def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_invoke=None):
+def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_invoke=None, *, completion_hook_config=None):
+    forward = 'usage_forward' in plan
+    if forward:
+        from completion_hook import forward_readiness
+        if completion_hook_config is None: raise ValueError('usage_forward_invalid_options')
+        forward_readiness(ledger, request_id, operation_id, plan, completion_hook_config)
+    elif completion_hook_config is not None:
+        raise ValueError('usage_forward_invalid_options')
     brief = plan.get('dispatch_brief')
     if brief is not None:
         from dispatch_brief import revalidate, require
@@ -490,6 +497,11 @@ def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_inv
         if 'technical_launch' in plan:
             from development_design import guard_invoke
             with guard_invoke(ledger,request_id,operation_id,plan,limits):
+                if forward: forward_readiness(ledger, request_id, operation_id, plan, completion_hook_config, reserved=True)
+                receipt, code = invoke(cli, plan, text)
+        elif forward:
+            with ledger.lock():
+                forward_readiness(ledger, request_id, operation_id, plan, completion_hook_config, reserved=True)
                 receipt, code = invoke(cli, plan, text)
         else:
             receipt, code = invoke(cli, plan, text)
@@ -560,7 +572,7 @@ def make_plan(args, ledger):
             if stage is None or stage.get('technical_launch') is None:
                 raise ValueError('technical_design_launch_reservation_required')
             plan['technical_launch'] = stage['technical_launch']
-            return plan, text
+            return forward_plan(args, ledger, plan), text
         reservation = state.get('execution_profiles', {}).get('reservations', {}).get(development_stage)
         if reservation is None:
             raise ValueError('frozen_development_profile_reservation_required')
@@ -577,11 +589,28 @@ def make_plan(args, ledger):
         plan['dispatch_brief'] = prepared['binding']
         text = prepared['text']
         plan['spec_digest'] = digest(text)
-    return plan, text
+    return forward_plan(args, ledger, plan), text
+
+
+def forward_plan(args, ledger, plan):
+    scope = getattr(args, 'usage_forward_scope', None)
+    config = getattr(args, 'completion_hook_config', None)
+    if scope is None and config is None: return plan
+    if scope != 'operation' or config is None: raise ValueError('usage_forward_invalid_options')
+    from completion_hook import prepare_forward_collection, forward_readiness
+    old = ledger.read()['operations'].get(args.operation_id)
+    if old:
+        if 'usage_forward' not in old['plan']: raise ValueError('usage_forward_new_operation_required')
+        plan = dict(plan, usage_forward=old['plan']['usage_forward'])
+        forward_readiness(ledger, args.request_id, args.operation_id, plan, config)
+        return plan
+    return prepare_forward_collection(ledger, args.request_id, args.operation_id, plan, config)
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
+        if getattr(self, 'forward_errors', False):
+            self.exit(2, 'Delegation stopped: usage_forward_invalid_arguments\n')
         if getattr(self, 'brief_errors', False):
             self.exit(2, 'Delegation stopped: brief_invalid_arguments\n')
         if getattr(self, 'access_errors', False):
@@ -594,6 +623,8 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     p=Parser(description=__doc__)
+    p.forward_errors = any(len(option)>2 and any(flag.startswith(option) for flag in
+        ('--usage-forward-scope', '--completion-hook-config')) for option in (a.partition('=')[0] for a in argv))
     p.development_errors = any(len(option)>2 and any(flag.startswith(option) for flag in ('--development-state','--development-stage-id'))
                                for option in (a.partition('=')[0] for a in argv))
     # Argparse accepts unique long-option prefixes, including --prefix=value.
@@ -627,6 +658,8 @@ def main(argv=None):
         q.add_argument('--development-state', type=Path)
         q.add_argument('--development-stage-id')
         q.add_argument('--usage-role');q.add_argument('--usage-actor-id');q.add_argument('--usage-task-title')
+        q.add_argument('--usage-forward-scope', choices=['operation'])
+        q.add_argument('--completion-hook-config')
         q.add_argument('--routing-choice-file',type=Path)
         q.add_argument('--routing-revision',type=int)
         q.add_argument('--routing-proposal')
@@ -640,6 +673,7 @@ def main(argv=None):
     q=sub.add_parser('stop');q.add_argument('--operation-id',required=True)
     sub.add_parser('status')
     for parser in sub.choices.values():
+        parser.forward_errors = p.forward_errors
         parser.brief_errors = p.brief_errors
         parser.access_errors = p.access_errors
         parser.development_errors = p.development_errors
@@ -691,7 +725,8 @@ def main(argv=None):
                 from routing_dispatch import launch_selected
                 op=launch_selected(args,ledger,plan,text,policy['limits'],cli,launch)
             else:
-                op=launch(ledger,args.request_id,args.operation_id,plan,text,policy['limits'],cli)
+                extra = dict(completion_hook_config=args.completion_hook_config) if p.forward_errors else {}
+                op=launch(ledger,args.request_id,args.operation_id,plan,text,policy['limits'],cli,**extra)
         print(json.dumps({k:op.get(k) for k in ('state','task_id','dispatch_id','run_id','outcome','replay','release','cancellation_evidence')},ensure_ascii=False))
         if args.command != 'stop' and op.get('receipt') and not op.get('replay'):
             # Preserve native next/recovery instructions; no hidden retries.
@@ -704,6 +739,12 @@ def main(argv=None):
     except LimitReached as error:
         print('Delegation deferred: '+str(error),file=sys.stderr);return 3
     except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired) as error:
+        if p.forward_errors:
+            allowed = {'usage_forward_'+s for s in ('invalid_options','invalid_plan','new_operation_required',
+                'unsupported_combination','config_changed','scope_mismatch','registration_missing',
+                'owner_mismatch','custody_changed')}
+            code = str(error) if isinstance(error, ValueError) and str(error) in allowed else 'usage_forward_readiness_failed'
+            print('Delegation stopped: '+code,file=sys.stderr);return 2
         if p.development_errors:
             import re
             code=str(error)

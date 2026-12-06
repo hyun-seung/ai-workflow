@@ -105,3 +105,5 @@ python3 scripts/dispatch_guard.py \
 필수 인자는 `--request-id`, `--revision-id`, `--expected-max-dispatches`, `--max-dispatches-per-request`, `--approval-ref`다. 승인 참조는 실제 사용자 선택의 근거이며 문자열 자체가 보안 승인을 증명하지 않는다. 이전 한도에 대한 compare-and-swap, 이전/새 상한·사용 횟수·변경하지 않은 operations digest·승인 참조를 같은 잠금 안에서 기록한다. 같은 revision/내용은 재생하고 충돌·오래된 한도·미확인 종료는 실패한다. 기록은 비공개 장부에 보존한다.
 
 이 명령은 native 실행을 만들거나 운영 내역을 삭제하지 않으며 기존 Entry/controller의 정책 snapshot·수정 횟수·완료 판정을 변경하지 않는다. 실행 중 컨트롤러를 이 명령으로 이관하지 않는다. 이후의 미착수 범위는 명시적 정책 수용과 정상 Entry/reserve/guard를 다시 연결해야 하며 같은 논리 요청의 전체 사용 횟수를 계속 공유한다. 개발 정책의 지원 상한과 남은 필수 실행 수를 별도로 확인한다.
+
+새로 등록한 Orca/Codex 작업의 전방 사용량 수집이 필요하면 [Stop 수집 가이드](completion-hook.md)의 명시 operation opt-in과 사전 등록/준비 검사를 사용한다. 기존 작업 소급·후속 배정 상속·전체 사용량 완료로 해석하지 않는다.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect registered Orca/Codex usage from a Stop hook; never approve or clean up."""
 import argparse
+import hashlib
 import json
 import shlex
 import sqlite3
@@ -18,6 +19,98 @@ from completion_diagnostics import Observation, checked_private_path, reason_cod
 
 MAX_INPUT = 1024 * 1024
 MAX_IGNORED_SESSIONS = 64
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, 'Usage collection failed: invalid_arguments\n')
+
+
+def forward_config(path):
+    p = Path(path)
+    if (not p.is_absolute() or len(str(p)) > 4096 or '..' in p.parts or
+            str(p.resolve(strict=True)) != str(p)):
+        raise ValueError('usage_forward_invalid_options')
+    config = load_config(p)
+    for key in ('project','ledger','directory','trace_db'):
+        target = Path(config[key])
+        if len(str(target)) > 4096 or '..' in target.parts or str(target.resolve()) != str(target):
+            raise ValueError('usage_forward_invalid_options')
+    _, raw, again = read_input(p)
+    if config != again: raise ValueError('usage_forward_config_changed')
+    return config, hashlib.sha256(raw).hexdigest()
+
+
+def forward_owner(config, request_id, collection):
+    store = Store(config['trace_db'], readonly=True)
+    try:
+        store.db.execute('BEGIN')
+        def row(kind, key):
+            rows = store.db.execute('SELECT body FROM records WHERE kind=? AND id=?', (kind, key)).fetchall()
+            if len(rows) != 1: raise ValueError('usage_forward_registration_missing')
+            return json.loads(rows[0][0])
+        request = row('request', request_id)
+        actor = row('actor', collection['actor_id'])
+        if (request.get('id') != request_id or actor.get('id') != collection['actor_id'] or
+                actor.get('request_id') != request_id or actor.get('role') != collection['role'] or
+                not actor.get('parent_id')):
+            raise ValueError('usage_forward_owner_mismatch')
+        root = row('actor', actor['parent_id'])
+        if root.get('request_id') != request_id or root.get('role') != 'coordinator' or root.get('parent_id') is not None:
+            raise ValueError('usage_forward_owner_mismatch')
+    finally: store.close()
+
+
+def forward_authorization(config, request_id, operation_id, plan):
+    f = plan.get('usage_forward')
+    keys = set('version scope config_path config_sha256 config_binding request_id operation_id coordinator'.split())
+    if not isinstance(f, dict) or set(f) != keys or type(f['version']) is not int or f['version'] != 1:
+        raise ValueError('usage_forward_invalid_plan')
+    if (f['scope'] != 'operation' or f['request_id'] != request_id or f['operation_id'] != operation_id or
+            f['coordinator'] != config['coordinator'] or f['config_binding'] != measurement_config(config)):
+        raise ValueError('usage_forward_scope_mismatch')
+    actual, sha = forward_config(f['config_path'])
+    if actual != config or sha != f['config_sha256']: raise ValueError('usage_forward_config_changed')
+    for value in (request_id, operation_id, f['coordinator']): identifier(value)
+    c = validate_collection(plan.get('usage_collection'))
+    if (plan.get('action') != 'start' or plan.get('worktree') != 'current' or plan.get('agent') != 'codex' or
+            plan.get('project') != config['project'] or c['role'] == 'coordinator'):
+        raise ValueError('usage_forward_unsupported_combination')
+    forward_owner(config, request_id, c)
+    return f
+
+
+def forward_readiness(ledger, request_id, operation_id, plan, config_path, *, reserved=False):
+    config, _ = forward_config(config_path)
+    f = forward_authorization(config, request_id, operation_id, plan)
+    if (str(config_path) != f['config_path'] or config['project'] != str(ledger.project) or
+            config['ledger'] != str(ledger.path) or config['coordinator'] != ledger.coordinator):
+        raise ValueError('usage_forward_scope_mismatch')
+    data = ledger.read()
+    if len(data['operations']) > 1000: raise ValueError('usage_forward_invalid_plan')
+    op = data['operations'].get(operation_id)
+    if reserved and (not op or op['state'] != 'launching' or op['request_id'] != request_id or op['plan'] != plan):
+        raise ValueError('usage_forward_custody_changed')
+    if not reserved and op and (op['request_id'] != request_id or op['plan'] != plan):
+        raise ValueError('usage_forward_new_operation_required')
+    return dict(version=1, status='ready', scope='operation', hook_delivery='unverified', full_usage_complete=False)
+
+
+def prepare_forward_collection(ledger, request_id, operation_id, plan, config_path):
+    if operation_id in ledger.read()['operations']:
+        raise ValueError('usage_forward_new_operation_required')
+    config, sha = forward_config(config_path)
+    result = dict(plan, usage_forward=dict(version=1, scope='operation', config_path=str(config_path),
+        config_sha256=sha, config_binding=measurement_config(config), request_id=request_id,
+        operation_id=operation_id, coordinator=ledger.coordinator))
+    forward_readiness(ledger, request_id, operation_id, result, config_path)
+    return result
+
+
+def bounded_save(path, value, project):
+    if len((json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)+'\n').encode()) > 8*1024*1024:
+        raise ValueError('usage_forward_payload_too_large')
+    save(path, value, project)
 
 
 def ignored_sessions(config):
@@ -105,6 +198,8 @@ def select_operation(config, source):
             not isinstance(data.get('requests'), dict)):
         raise ValueError('hook_ledger_scope_mismatch')
     assignments = {(a['task_id'], a['dispatch_id']) for a in source['assignments']}
+    if len(data['operations']) > 1000 and any('usage_forward' in o.get('plan', {}) for o in data['operations'].values() if isinstance(o, dict)):
+        raise ValueError('usage_forward_invalid_plan')
     operations = []
     for operation_id, operation in data['operations'].items():
         identifier(operation_id)
@@ -121,6 +216,8 @@ def select_operation(config, source):
             raise ValueError('hook_operation_not_confirmed')
         for key in ('task_id', 'dispatch_id', 'run_id'): identifier(operation.get(key))
         identifier(operation_id); identifier(operation['request_id'])
+        if 'usage_forward' in operation['plan']:
+            forward_authorization(config, operation['request_id'], operation_id, operation['plan'])
         operations.append((operation_id, operation))
     return operations
 
@@ -131,7 +228,156 @@ def turn_operations(config, source, turn_id):
     start = starts[0]
     end = next((b['line'] for b in source['boundaries'] if b['line'] > start), source['lines'] + 1)
     pairs = {(a['task_id'], a['dispatch_id']) for a in source['assignments'] if start < a['line'] < end}
-    return [(oid, op) for oid, op in select_operation(config, source) if (op['task_id'], op['dispatch_id']) in pairs]
+    return [(oid, op) for oid, op in select_operation(config, source)
+            if (op['task_id'], op['dispatch_id']) in pairs or 'usage_forward' in op['plan']]
+
+
+def source_binding(event, record):
+    return dict(version=1, declared_path=event['transcript_path'],
+                observed_path=record['source']['path'], session_id=record['session']['id'],
+                measurement_key=record['dispatch_usage']['measurement_key'])
+
+
+def saved_source_path(event, record):
+    """Validate persisted names without resolving or opening the raw source."""
+    binding = record.get('source_binding')
+    if binding is None:
+        if record['source']['path'] != event['transcript_path']:
+            raise ValueError('usage_forward_receipt_mismatch')
+    elif (binding != source_binding(event, record) or type(binding.get('version')) is not int or
+          binding['session_id'] != event['session_id']):
+        raise ValueError('usage_forward_receipt_mismatch')
+    return record['source']['path']
+
+
+def saved_record(config, event, operation_id, operation, record):
+    """Source-free strict evidence check shared by recovery and source replay."""
+    from trace_usage import validate_usage
+    u = record['dispatch_usage']; validate_usage(u)
+    if 'usage_forward' in operation['plan'] or u['version'] == 4:
+        forward_authorization(config, operation['request_id'], operation_id, operation['plan'])
+    c = operation['plan']['usage_collection']
+    observed_path = saved_source_path(event, record)
+    if (any(u[k] != operation[k] for k in ('request_id', 'task_id', 'dispatch_id')) or
+            u['role'] != c['role'] or u['session_id'] != event['session_id'] or
+            u['interval']['native_turn_id'] != event['turn_id'] or
+            record['session']['id'] != event['session_id']):
+        raise ValueError('usage_forward_receipt_mismatch')
+    if u['version'] == 1:
+        if u['scope'] != 'dispatch': raise ValueError('usage_forward_receipt_mismatch')
+        b = record['binding']
+        if any(b[k] != operation[k] for k in ('task_id', 'dispatch_id')) or b['line'] != u['interval']['assignment_line']:
+            raise ValueError('usage_forward_receipt_mismatch')
+    elif u['version'] == 4:
+        from native_turn_record import validate_worker_followup_binding
+        b = record['worker_followup_binding']; validate_worker_followup_binding(b)
+        p = u['assignment_provenance']
+        if (record.get('kind') != 'orca_codex_worker_followup' or record.get('assignment_provenance') != p or
+                p['operation_id'] != operation_id or p['operation_binding'] != operation_binding(operation) or
+                p['registered_actor_id'] != c['actor_id'] or p['source_path'] != observed_path or
+                b['operation_id'] != operation_id or b['actor_id'] != c['actor_id'] or b['role'] != c['role'] or
+                any(b[k] != operation[k] for k in ('request_id','task_id','dispatch_id','run_id')) or
+                b['session_id'] != event['session_id'] or b['native_turn_id'] != event['turn_id'] or
+                b['project'] != config['project'] or b['source_path'] != observed_path or
+                b['messages'] != u['message_bindings'] or
+                b['assignment'] != dict(line=p['assignment']['line'], sha256=p['message_sha256'])):
+            raise ValueError('usage_forward_receipt_mismatch')
+    else: raise ValueError('usage_forward_receipt_mismatch')
+    return u
+
+
+def original_anchor(config, operation_id, operation):
+    from itertools import islice
+    paths = list(islice(Path(config['directory']).glob('*.receipt.json'), 1001))
+    if len(paths) > 1000: raise ValueError('usage_forward_invalid_plan')
+    anchors = []
+    for path in paths:
+        row = read_json(private_file(path, config['project']))
+        if row.get('operation_id') != operation_id: continue
+        record = row.get('snapshot')
+        if record is None and row.get('status') == 'collected':
+            record = read_json(private_file(row['record_path'], config['project']))
+        if not isinstance(record, dict) or record.get('dispatch_usage', {}).get('version') != 1: continue
+        event = row['binding']['event']
+        key = digest(dict(session=event['session_id'], turn=event['turn_id']))
+        expected_path = str(Path(config['directory'])/(key+'.metadata.json'))
+        if (path.name != key+'.receipt.json' or row.get('version') != 1 or
+                row['binding']['config'] != measurement_config(config) or
+                row.get('operation_binding') != operation_binding(operation) or
+                row.get('record_path') != expected_path or digest(record) != row.get('record_sha256')):
+            raise ValueError('usage_forward_receipt_mismatch')
+        u = saved_record(config, event, operation_id, operation, record)
+        if row.get('status') == 'collected':
+            from trace_usage import event_id
+            if row.get('event_id') != event_id(u['measurement_key']):
+                raise ValueError('usage_forward_receipt_mismatch')
+        elif row.get('status') != 'pending': raise ValueError('usage_forward_receipt_mismatch')
+        metadata = private_file(expected_path, config['project'])
+        if metadata.exists() and digest(read_json(metadata)) != row['record_sha256']:
+            raise ValueError('hook_record_changed')
+        anchors.append((event, record))
+    if len(anchors) > 1: raise ValueError('usage_forward_receipt_mismatch')
+    return anchors[0] if anchors else None
+
+
+def forward_record(config, event, operation_id, operation, data):
+    from native_record import _inspect_parsed_session
+    from native_turn_record import collect_worker_followup
+    c = operation['plan']['usage_collection']
+    anchor = original_anchor(config, operation_id, operation)
+    selected = None
+    if anchor:
+        selected = {k: anchor[1]['dispatch_usage']['interval'][k] for k in
+                    ('native_turn_id','start_line','assignment_line','end_line')}
+    else:
+        targets = [a for a in data['assignments'] if (a['task_id'],a['dispatch_id']) ==
+                   (operation['task_id'],operation['dispatch_id'])]
+        if len(targets) != 1: raise ValueError('usage_forward_receipt_mismatch')
+        target = targets[0]
+        starts = [b for b in data['boundaries'] if b['kind'] == 'task_started' and b['line'] < target['line']]
+        if starts:
+            start = starts[-1]
+            end = next((b for b in data['boundaries'] if b['line'] > start['line'] and
+                        b['kind'] in ('task_complete','turn_aborted')), None)
+            if end and end['kind'] == 'task_complete' and end['turn_id'] == start['turn_id']:
+                selected = dict(native_turn_id=start['turn_id'], start_line=start['line'],
+                                assignment_line=target['line'], end_line=end['line'])
+    original = _inspect_parsed_session(data, operation['task_id'], operation['dispatch_id'],
+                                      request_id=operation['request_id'], role=c['role'], selected_interval=selected)
+    if anchor and any(anchor[0][k] != event[k] for k in ('session_id','transcript_path')):
+        raise ValueError('usage_forward_receipt_mismatch')
+    if anchor and saved_source_path(anchor[0], anchor[1]) != str(data['path']):
+        raise ValueError('usage_forward_receipt_mismatch')
+    if (original['dispatch_usage'].get('interval') or {}).get('native_turn_id') == event['turn_id']:
+        original['source_binding'] = source_binding(event, original)
+        return original
+    if anchor is None: return None
+    verify_saved_measurement(config, anchor[0], operation, anchor[1])
+    starts = [b for b in data['boundaries'] if b['kind'] == 'task_started' and b['turn_id'] == event['turn_id']]
+    if len(starts) != 1: return None
+    start = starts[0]['line']
+    terminal = next((b for b in data['boundaries'] if b['line'] > start), None)
+    if terminal is None or terminal['kind'] != 'task_complete' or terminal['turn_id'] != event['turn_id']: return None
+    messages = [dict(line=u['line'], sha256=u['content_sha256']) for u in data['user_lines']
+                if start < u['line'] < terminal['line']]
+    assignment = anchor[1]['binding']
+    user = next(u for u in data['user_lines'] if u['line'] == assignment['line'])
+    b = dict(schema_version=1, kind='worker_followup', scope='single_work', operation_id=operation_id,
+             request_id=operation['request_id'], task_id=operation['task_id'], dispatch_id=operation['dispatch_id'],
+             run_id=operation['run_id'], actor_id=c['actor_id'], role=c['role'], project=config['project'],
+             source_path=str(data['path']), session_id=event['session_id'], native_turn_id=event['turn_id'],
+             assignment=dict(line=assignment['line'], sha256=user['content_sha256']), messages=messages)
+    usage = collect_worker_followup(data, b, operation)
+    before = [v for v in data['contexts'] if v['line'] <= start]
+    contexts = before[-1:] + [v for v in data['contexts'] if start < v['line'] < terminal['line']]
+    record = _inspect_parsed_session(dict(data, contexts=contexts), operation['task_id'], operation['dispatch_id'],
+                                    request_id=operation['request_id'], role=c['role'])
+    record.update(kind='orca_codex_worker_followup', worker_followup_binding=b,
+                  assignment_provenance=usage['assignment_provenance'], dispatch_usage=usage)
+    for k in ('binding','usage','request_context','archived_project'): record.pop(k, None)
+    record['source'].pop('assignment_end_exclusive', None)
+    record['source_binding'] = source_binding(event, record)
+    return record
 
 
 def pin_operation(old, binding, operation_id, operation, receipt_path, project):
@@ -142,12 +388,32 @@ def pin_operation(old, binding, operation_id, operation, receipt_path, project):
     intent = dict(old or {}, version=1, binding=binding, status='pending', operation_id=operation_id,
                   operation_binding=operation_binding(operation), worker_exit_verified=False,
                   task_acceptance_evaluated=False)
-    save(receipt_path, intent, project)
+    bounded_save(receipt_path, intent, project)
     return intent
 
 
 def verify_saved_measurement(config, event, operation, saved, current=None):
     collection = operation['plan']['usage_collection']
+    observed_path = saved_source_path(event, saved)
+    u = saved['dispatch_usage']
+    if u.get('version') == 4:
+        from native_turn_record import collect_worker_followup
+        oid = saved['worker_followup_binding']['operation_id']
+        saved_record(config, event, oid, operation, saved)
+        anchor = original_anchor(config, oid, operation)
+        if anchor is None: raise ValueError('usage_forward_anchor_missing')
+        if any(anchor[0][k] != event[k] for k in ('session_id','transcript_path')):
+            raise ValueError('usage_forward_receipt_mismatch')
+        verify_saved_measurement(config, anchor[0], operation, anchor[1])
+        data = read_session(config['project'], event['transcript_path'], event['session_id'])
+        if str(data['path']) != observed_path:
+            raise ValueError('usage_forward_receipt_mismatch')
+        if collect_worker_followup(data, saved['worker_followup_binding'], operation) != u:
+            raise ValueError('hook_measurement_changed')
+        current = forward_record(config, event, oid, operation, data)
+        if current is None or current['observed_contexts'] != saved['observed_contexts']:
+            raise ValueError('hook_source_context_or_binding_changed')
+        return
     if current is None:
         from trace_usage import validate_usage
         validate_usage(saved['dispatch_usage'])
@@ -257,10 +523,17 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None):
                         from trace_usage import validate_usage
                         saved_usage = old['snapshot'].get('dispatch_usage')
                         validate_usage(saved_usage)
-                        if saved_usage['version'] != 1 or saved_usage['interval']['native_turn_id'] != event['turn_id']:
+                        if saved_usage['version'] not in (1, 4) or saved_usage['interval']['native_turn_id'] != event['turn_id']:
                             raise ValueError('hook_measurement_changed')
-                        selection = {k:saved_usage['interval'][k] for k in ('native_turn_id','start_line','assignment_line','end_line')}
-                    record = inspect_session(project, event['transcript_path'], event['session_id'],
+                        if saved_usage['version'] == 1:
+                            selection = {k:saved_usage['interval'][k] for k in ('native_turn_id','start_line','assignment_line','end_line')}
+                    if 'usage_forward' in operation['plan']:
+                        record = forward_record(config, event, operation_id, operation, source)
+                        if record is None:
+                            issue = 'usage_forward_anchor_missing' if original_anchor(config, operation_id, operation) is None else 'unregistered_or_unclosed_turn'
+                            continue
+                    else:
+                        record = inspect_session(project, event['transcript_path'], event['session_id'],
                                              operation['task_id'], operation['dispatch_id'],
                                              request_id=operation['request_id'], role=collection['role'], selected_interval=selection)
                     usage = record['dispatch_usage']
@@ -281,18 +554,18 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None):
                         # Durable intent precedes both the snapshot file and DB
                         # append, so every partial-failure retry keeps its plan.
                         old = dict(old, snapshot=record, record_path=str(record_path), record_sha256=digest(record))
-                        save(receipt_path, old, project)
+                        bounded_save(receipt_path, old, project)
                     if record_path.exists():
                         prior = read_json(record_path)
                         if digest(prior) != old['record_sha256']: raise ValueError('hook_record_changed')
                     else:
-                        save(record_path, old['snapshot'], project)
+                        bounded_save(record_path, old['snapshot'], project)
                     imported = append_usage(config, record_path, collection)
                     receipt = dict(version=1, binding=binding, status='collected', operation_id=operation_id,
                                    event_id=imported['event_id'], record_path=str(record_path), operation_binding=operation_binding(operation),
                                    record_sha256=digest(read_json(record_path)), worker_exit_verified=False,
                                    task_acceptance_evaluated=False)
-                    save(receipt_path, receipt, project)
+                    bounded_save(receipt_path, receipt, project)
                     return dict(receipt, replay=False)
             except ValueError as error:
                 # Only a source-write race is automatically retried. Other bad
@@ -302,7 +575,7 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None):
             if attempt + 1 < attempts: time.sleep(delay)
         receipt = dict(old or {}, version=1, binding=binding, status='pending', issue=issue,
                        worker_exit_verified=False, task_acceptance_evaluated=False)
-        save(receipt_path, receipt, project)
+        bounded_save(receipt_path, receipt, project)
         return receipt
 
 
@@ -318,7 +591,7 @@ def append_usage(config, record_path, collection):
     finally: store.close()
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument('--config', required=True)
     parser.add_argument('--print-hook', action='store_true', help='Print candidate definition only; never install or trust it')
     args = parser.parse_args(argv)

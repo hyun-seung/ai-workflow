@@ -18,6 +18,104 @@ from test_native_record import assigned, context
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_opted_original_saved_record_rejects_current_ownership_and_config_drift(self):
+        for pending in (False, True):
+            for drift in ('role', 'root', 'registration', 'config'):
+                with self.subTest(pending=pending, drift=drift):
+                    fixture = hook_tests.CompletionHookTests()
+                    fixture.setUp()
+                    try:
+                        fixture.opt_forward()
+                        fixture.account_alias()
+                        if pending:
+                            with patch.object(hook, 'append_usage', side_effect=ValueError('synthetic_import_failure')):
+                                with self.assertRaisesRegex(ValueError, 'synthetic_import_failure'):
+                                    fixture.run_hook()
+                        else:
+                            fixture.run_hook()
+                        paths = list(Path(fixture.config['directory']).glob('*.json'))
+                        saved = {p: p.read_bytes() for p in paths}
+                        usage = [e for e in fixture.data()['events'] if e['kind'] == 'usage']
+                        reason = 'usage_forward_owner_mismatch'
+                        if drift == 'config':
+                            fixture.config['ignored_session_ids'] = []
+                            fixture.save(fixture.config_path, fixture.config)
+                            reason = 'usage_forward_config_changed'
+                        elif drift == 'registration':
+                            with fixture.store.db:
+                                fixture.store.db.execute("DELETE FROM records WHERE kind='actor' AND id='sample-backend'")
+                            reason = 'usage_forward_registration_missing'
+                        else:
+                            actor = next(a for a in fixture.data()['actors'] if a['id'] == 'sample-backend')
+                            aid = actor['id'] if drift == 'role' else actor['parent_id']
+                            row = json.loads(fixture.store.db.execute(
+                                "SELECT body FROM records WHERE kind='actor' AND id=?", (aid,)).fetchone()[0])
+                            row['role'] = 'frontend'
+                            with fixture.store.db:
+                                fixture.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id=?", (json.dumps(row), aid))
+                        with self.assertRaisesRegex(ValueError, reason):
+                            fixture.run_hook()
+                        fixture.source.unlink()
+                        with patch.object(hook, 'read_session', side_effect=AssertionError('source read')):
+                            status = recovery.inspect(hook.load_config(fixture.config_path))
+                        self.assertEqual(status['status'], 'attention_required')
+                        self.assertEqual(status['operations'][0]['status'], 'needs_attention')
+                        self.assertNotEqual(status['operations'][0]['original_stop_status'], 'verified')
+                        self.assertEqual(status['receipts'][0]['reason'], reason)
+                        self.assertEqual(status['coverage_summary']['verified_worker_receipts'], 0)
+                        self.assertEqual(saved, {p: p.read_bytes() for p in paths})
+                        self.assertEqual(usage, [e for e in fixture.data()['events'] if e['kind'] == 'usage'])
+                    finally:
+                        fixture.doCleanups()
+
+    def test_opted_original_unchanged_source_free_status_and_replay(self):
+        hook_tests.CompletionHookTests.opt_forward(self)
+        self.run_hook()
+        saved = {p: p.read_bytes() for p in Path(self.config['directory']).glob('*.json')}
+        before = self.data()
+        self.assertTrue(self.run_hook()['replay'])
+        with patch.object(hook, 'read_session', side_effect=AssertionError('source read')):
+            status = self.status()
+        self.assertEqual(status['status'], 'observed_receipts_verified')
+        self.assertEqual(status['operations'][0]['original_stop_status'], 'verified')
+        self.assertEqual(before, self.data())
+        self.assertEqual(saved, {p: p.read_bytes() for p in saved})
+
+    def test_forward_v4_crash_new_process_retry_restore(self):
+        hook_tests.CompletionHookTests.opt_forward(self)
+        self.run_hook()
+        self.rows+=hook_tests.CompletionHookTests.later_rows(self);self.write_source();self.payload['turn_id']='turn_two'
+        code='''import os,sys,json
+sys.path.insert(0,sys.argv[1])
+import completion_hook as h
+real=h.append_usage
+def crash(*args):
+ real(*args)
+ os._exit(77)
+h.append_usage=crash
+h.collect(h.load_config(sys.argv[2]),json.loads(sys.argv[3]),attempts=1,delay=0)
+'''
+        dead=subprocess.run([sys.executable,'-c',code,str(Path(hook.__file__).parent),str(self.config_path),json.dumps(self.payload)],
+                            capture_output=True,text=True,timeout=10)
+        self.assertEqual(dead.returncode,77,dead.stderr);self.assertEqual(len(self.usage()),2)
+        result=self.cli('retry','--operation-id','example','--receipt-key',self.key())
+        self.assertEqual(result.returncode,0,result.stdout);self.assertEqual(len(self.usage()),2)
+        saved=self.data()['actors']
+        with self.store.db:
+            self.store.db.execute("DELETE FROM records WHERE kind='event' AND json_extract(body,'$.detail.usage.version')=4")
+        self.assertEqual(self.status()['counts']['needs_attention'],1)
+        self.assertEqual(self.retry()['outcome'],'collected');self.assertEqual(len(self.usage()),2)
+        self.assertEqual(saved,self.data()['actors'])
+
+    def test_private_parser_actual_cli(self):
+        for option in ('--config','--conf','--c'):
+            for equals in (False,True):
+                extra=[option+'=/PRIVATE_SENTINEL'] if equals else [option,'/PRIVATE_SENTINEL']
+                result=subprocess.run([sys.executable,recovery.__file__,*extra,'status','--unknown','PRIVATE_SENTINEL'],
+                                      capture_output=True,text=True,timeout=10)
+                self.assertEqual(result.returncode,2)
+                self.assertEqual(result.stderr,'Usage collection failed: invalid_arguments\n')
+
     setUp = hook_tests.CompletionHookTests.setUp
     save = hook_tests.CompletionHookTests.save
     write_source = hook_tests.CompletionHookTests.write_source

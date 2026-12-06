@@ -62,6 +62,150 @@ class CompletionHookTests(unittest.TestCase):
         self.payload['cwd']=str(self.root)
         self.assertEqual(self.run_hook()['reason'],'different_project')
 
+    def opt_forward(self):
+        bundle=load_bundle(Path(__file__).parent/'fixtures/traces/sample.json')
+        actor=copy.deepcopy(bundle['actors'][1]);actor.update(id='sample-backend',role='backend')
+        bundle['actors']=[bundle['actors'][0],actor];bundle['events']=[]
+        self.store.import_bundle(bundle)
+        self.plan['usage_collection']['actor_id']='sample-backend'
+        ledger = guard.Ledger(self.private, self.project, 'coordinator_example')
+        self.ledger['operations'] = {}; self.write_ledger()
+        self.plan.update(action='start', worktree='current')
+        self.plan = hook.prepare_forward_collection(ledger, 'sample-request', 'example', self.plan, str(self.config_path))
+        self.operation['plan'] = self.plan
+        self.ledger['operations']['example'] = self.operation; self.write_ledger()
+
+    def later_rows(self):
+        return [boundary('task_started', 'turn_two'), context(),
+                event('response_item', dict(role='user', content=[dict(type='input_text', text='Synthetic reply')])),
+                count((150,30,90,7), (50,10,20,2)), boundary('task_complete','turn_two')]
+
+    def account_alias(self):
+        account = self.root/'account-home'
+        account.symlink_to(self.root, target_is_directory=True)
+        self.payload['transcript_path'] = str(account/self.source.name)
+        return account
+
+    def test_forward_account_alias_original_anchor_later_and_manual_replay(self):
+        import completion_recovery as recovery
+        self.opt_forward(); self.account_alias()
+        original = self.run_hook()
+        record = json.loads(Path(original['record_path']).read_text())
+        self.assertEqual(record['source']['path'], str(self.source))
+        self.assertEqual(record['source_binding']['declared_path'], self.payload['transcript_path'])
+        removed = self.source.with_suffix('.removed'); self.source.rename(removed)
+        with patch.object(hook, 'read_session', side_effect=AssertionError('raw read')):
+            self.assertEqual(hook.original_anchor(self.config, 'example', self.operation)[1], record)
+        removed.rename(self.source)
+        self.rows += self.later_rows(); self.write_source(); self.payload['turn_id'] = 'turn_two'
+        data = hook.read_session(self.project, self.payload['transcript_path'], 'session_example')
+        manual = hook.forward_record(self.config, hook.event_input(self.payload), 'example', self.operation, data)
+        self.assertEqual(manual['assignment_provenance']['source_path'], str(self.source))
+        manual_path = self.private/'manual.json'; self.save(manual_path, manual)
+        hook.append_usage(self.config, manual_path, self.plan['usage_collection'])
+        before = self.data(); self.assertEqual(self.run_hook()['status'], 'collected')
+        after = self.data()
+        self.assertEqual([e for e in before['events'] if e['kind'] == 'usage'],
+                         [e for e in after['events'] if e['kind'] == 'usage'])
+        self.assertEqual(before['actors'], after['actors'])
+        self.assertTrue(self.run_hook()['replay']); self.assertEqual(after, self.data())
+        self.source.unlink()
+        with patch.object(hook, 'read_session', side_effect=AssertionError('raw read')):
+            self.assertEqual(recovery.inspect(self.config)['status'], 'observed_receipts_verified')
+
+    def test_forward_alias_target_and_foreign_declared_source_refuse(self):
+        self.opt_forward(); alias = self.account_alias(); self.run_hook(); before = self.data()
+        other = self.root/'other'; other.mkdir()
+        (other/self.source.name).write_bytes(self.source.read_bytes())
+        alias.unlink(); alias.symlink_to(other, target_is_directory=True)
+        with self.assertRaises(ValueError): self.run_hook()
+        self.payload['turn_id'] = 'turn_two'; self.rows += self.later_rows(); self.write_source()
+        (other/self.source.name).write_bytes(self.source.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'usage_forward_receipt_mismatch'): self.run_hook()
+        self.payload['transcript_path'] = str(self.source)
+        with self.assertRaisesRegex(ValueError, 'hook_event_binding_conflict'): self.run_hook()
+        self.assertEqual(before, self.data())
+
+    def test_forward_saved_pair_tampering_refuses_source_free(self):
+        self.opt_forward(); self.account_alias(); receipt = self.run_hook()
+        record = json.loads(Path(receipt['record_path']).read_text()); event_input = hook.event_input(self.payload)
+        for key in ('declared_path', 'observed_path', 'session_id', 'measurement_key', 'version'):
+            bad = copy.deepcopy(record); bad['source_binding'][key] = 'foreign'
+            with self.subTest(key=key), patch.object(hook, 'read_session', side_effect=AssertionError('raw read')):
+                with self.assertRaisesRegex(ValueError, 'usage_forward_receipt_mismatch'):
+                    hook.saved_record(self.config, event_input, 'example', self.operation, bad)
+
+    def test_forward_original_later_replay_and_source_free_recovery(self):
+        import completion_recovery as recovery
+        self.opt_forward(); before=self.data()['actors']; self.run_hook()
+        self.rows += self.later_rows(); self.write_source(); self.payload['turn_id']='turn_two'
+        result=self.run_hook(); self.assertEqual(result['status'],'collected')
+        usage=[e for e in self.data()['events'] if e['kind']=='usage']
+        self.assertEqual([e['detail']['usage']['version'] for e in usage], [1,4])
+        self.assertEqual(usage[1]['detail']['usage']['measurements']['total_tokens'],60)
+        self.assertEqual(before,self.data()['actors']); after=self.data()
+        self.assertTrue(self.run_hook()['replay']); self.assertEqual(after,self.data())
+        with patch.object(hook,'read_session',side_effect=AssertionError('source read')):
+            status=recovery.inspect(self.config)
+        self.assertEqual(status['status'],'observed_receipts_verified')
+        self.assertEqual(status['operations'][0]['original_stop_status'],'verified')
+        self.assertFalse(status['full_usage_complete'])
+
+    def test_forward_missing_anchor_and_changed_config(self):
+        self.opt_forward(); self.rows+=self.later_rows();self.write_source();self.payload['turn_id']='turn_two'
+        result=self.run_hook();self.assertEqual(result['status'],'pending')
+        self.assertEqual(result['issue'],'usage_forward_anchor_missing')
+        self.config['ignored_session_ids']=[];self.save(self.config_path,self.config)
+        with self.assertRaisesRegex(ValueError,'usage_forward_config_changed'): self.run_hook()
+
+    def test_forward_rejects_new_assignment_routing_and_counter_changes(self):
+        self.opt_forward();self.run_hook();base=copy.deepcopy(self.rows)
+        for variant in ('assignment','routing','counter','duplicate','aborted','open'):
+            self.rows=copy.deepcopy(base)+self.later_rows();self.payload['turn_id']='turn_two'
+            if variant=='assignment':self.rows[-3]=assigned('foreign_task','foreign_dispatch')
+            elif variant=='routing':self.rows[-3]['payload']['internal_chat_message_metadata_passthrough']={'turn_id':'foreign'}
+            elif variant=='counter':self.rows[-2]=count((90,30,70,7),(0,10,0,2))
+            elif variant=='duplicate':self.rows.append(boundary('task_complete','turn_two'))
+            elif variant=='aborted':self.rows[-1]=boundary('turn_aborted','turn_two')
+            else:self.rows.pop()
+            self.write_source()
+            try:result=self.run_hook();self.assertEqual(result['status'],'pending')
+            except ValueError:pass
+            self.assertEqual(len([e for e in self.data()['events'] if e['kind']=='usage']),1)
+
+    def test_private_hook_parser_actual_cli(self):
+        for flag in ('--config','--conf','--c'):
+            for equals in (False,True):
+                extra=[flag+'=/PRIVATE_SENTINEL'] if equals else [flag,'/PRIVATE_SENTINEL']
+                result=subprocess.run([sys.executable,hook.__file__,*extra,'--unknown','PRIVATE_SENTINEL'],
+                                      capture_output=True,text=True,timeout=10)
+                self.assertEqual(result.returncode,2)
+                self.assertEqual(result.stderr,'Usage collection failed: invalid_arguments\n')
+
+    def test_forward_pending_v4_retry_and_counter_drift(self):
+        import completion_recovery as recovery
+        self.opt_forward();self.run_hook();self.rows+=self.later_rows();self.write_source();self.payload['turn_id']='turn_two'
+        with patch.object(hook,'append_usage',side_effect=ValueError('synthetic_db_failure')):
+            with self.assertRaisesRegex(ValueError,'synthetic_db_failure'): self.run_hook()
+        key=hook.digest(dict(session='session_example',turn='turn_two'))
+        self.assertEqual(recovery.inspect(self.config)['counts']['pending'],1)
+        result=recovery.retry(self.config,'example',key);self.assertEqual(result['outcome'],'collected')
+        self.rows[-2]=count((160,30,90,7),(60,10,20,2));self.write_source()
+        with self.assertRaisesRegex(ValueError,'hook_measurement_changed'): self.run_hook()
+
+    def test_forward_manual_v4_coexists_and_foreign_session_refuses(self):
+        self.opt_forward();self.run_hook();self.rows+=self.later_rows();self.write_source();self.payload['turn_id']='turn_two'
+        data=hook.read_session(self.project,self.source,'session_example')
+        record=hook.forward_record(self.config,hook.event_input(self.payload),'example',self.operation,data)
+        manual=self.private/'manual.json';self.save(manual,record)
+        hook.append_usage(self.config,manual,self.plan['usage_collection']);before=self.data()
+        self.run_hook()
+        self.assertEqual(before['actors'],self.data()['actors'])
+        self.assertEqual([e for e in before['events'] if e['kind']=='usage'],
+                         [e for e in self.data()['events'] if e['kind']=='usage'])
+        self.rows[0]['payload']['id']='other_session';self.write_source();self.payload['session_id']='other_session'
+        with self.assertRaisesRegex(ValueError,'usage_forward_receipt_mismatch'):self.run_hook()
+
     def run_hook_payload(self,payload):
         return hook.collect(hook.load_config(self.config_path),payload,attempts=1,delay=0)
 

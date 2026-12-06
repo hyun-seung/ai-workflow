@@ -65,7 +65,74 @@ def shared_admission_race(directory, project, number, access, limits, gate, outp
     output.put((result, calls))
 
 
+class ForwardGuardTests(unittest.TestCase):
+    def setUp(self):
+        from test_completion_hook import CompletionHookTests
+        self.f=CompletionHookTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.f.opt_forward()
+        self.ledger=dg.Ledger(self.f.private,self.f.project,'coordinator_example')
+        self.f.ledger['operations']={};self.f.write_ledger()
+        self.plan=plan(self.f.project,usage_collection=self.f.plan['usage_collection'])
+        import completion_hook as hook
+        self.plan=hook.prepare_forward_collection(self.ledger,'sample-request','example',self.plan,str(self.f.config_path))
+        self.limits=dict(max_active_workers=1,max_dispatches_per_request=4)
+
+    def launch(self, **kw):
+        return dg.launch(self.ledger,'sample-request','example',self.plan,'synthetic',self.limits,'/never-native',
+                         completion_hook_config=str(self.f.config_path),**kw)
+
+    def test_forward_success_replay_and_no_retrofit(self):
+        import completion_hook as hook
+        with patch.object(dg,'invoke',return_value=(receipt(),0)) as native:
+            self.assertFalse(self.launch()['replay']);self.assertTrue(self.launch()['replay']);self.assertEqual(native.call_count,1)
+        with self.assertRaisesRegex(ValueError,'usage_forward_new_operation_required'):
+            hook.prepare_forward_collection(self.ledger,'sample-request','example',self.plan,str(self.f.config_path))
+
+    def test_forward_callback_drift_zero_calls_retains_custody(self):
+        def mutate():
+            self.f.config['ignored_session_ids']=[];self.f.save(self.f.config_path,self.f.config)
+        with patch.object(dg,'invoke') as native:
+            with self.assertRaisesRegex(ValueError,'usage_forward_config_changed'):self.launch(before_invoke=mutate)
+            native.assert_not_called()
+        op=self.ledger.read()['operations']['example'];self.assertEqual(op['state'],'launching')
+
+    def test_forward_preflight_owner_and_config_denial(self):
+        for field,value in [('actor_id','missing'),('role','frontend')]:
+            bad=copy.deepcopy(self.plan);bad['usage_collection'][field]=value
+            with patch.object(dg,'invoke') as native,self.assertRaises(ValueError):
+                dg.launch(self.ledger,'sample-request','example',bad,'synthetic',self.limits,'/never',
+                          completion_hook_config=str(self.f.config_path))
+            native.assert_not_called();self.assertEqual(self.ledger.read()['operations'],{})
+
+    def test_forward_actual_cli_preflight_and_fake_native(self):
+        fake=self.f.private/'fake-native';calls=self.f.private/'calls'
+        fake.write_text('#!'+sys.executable+'\nfrom pathlib import Path\nimport json\nPath('+repr(str(calls))+').write_text("called")\nprint('+repr(json.dumps(receipt()))+')\n')
+        fake.chmod(0o700);spec=self.f.private/'spec';spec.write_text('Synthetic only')
+        args=[sys.executable,dg.__file__,'--project',str(self.f.project),'--directory',str(self.f.private),
+              '--orca-cli',str(fake),'start','--request-id','sample-request','--operation-id','cli',
+              '--spec-file',str(spec),'--max-active-workers','1','--max-dispatches-per-request','4',
+              '--usage-role','backend','--usage-actor-id','sample-backend','--usage-task-title','Synthetic',
+              '--usage-forward-scope','operation','--completion-hook-config',str(self.f.config_path)]
+        env=dict(os.environ,ORCA_AGENT_SESSION_ID='coordinator_example')
+        result=subprocess.run(args,capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr);self.assertTrue(calls.exists())
+        calls.unlink();result=subprocess.run(args,capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr);self.assertFalse(calls.exists())
+
+
 class BriefParserTests(unittest.TestCase):
+    def test_forward_private_actual_cli_prefix_matrix(self):
+        for flag in ('--usage-forward-scope','--completion-hook-config'):
+            for size in range(3,len(flag)+1):
+                for equals in (False,True):
+                    option=flag[:size]
+                    extra=[option+'=PRIVATE_SENTINEL'] if equals else [option,'PRIVATE_SENTINEL']
+                    result=subprocess.run([sys.executable,dg.__file__,*self.base(),*extra,'--unknown','PRIVATE_SENTINEL'],
+                                          capture_output=True,text=True,timeout=10)
+                    self.assertEqual(result.returncode,2)
+                    self.assertEqual(result.stderr,'Delegation stopped: usage_forward_invalid_arguments\n')
+                    self.assertEqual(result.stdout,'')
+
     def base(self):
         return ['--project', '/PRIVATE_SENTINEL_PROJECT', '--directory', '/PRIVATE_SENTINEL_LEDGER',
                 'start', '--request-id', 'synthetic', '--operation-id', 'synthetic',

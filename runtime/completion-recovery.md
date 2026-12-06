@@ -81,3 +81,13 @@ python3 -m unittest discover -s tests -p test_prepare_handoff.py -v
 Orca 앱 자체 재시작·실제 업무 취소·Stop 미전달 턴의 복원, 다른 공급자·원격 환경은 미검증이다. 도구가 확인한 영수증과 전체 실행의 수집 완전성을 구분한다.
 
 Saved worker v4 events are checked against the registered operation, owner and physical evidence before exclusion from coordinator counts. Failures remain in `coordinator_observation_errors` (a compatibility field for saved native-usage errors). Status is source-free saved evidence diagnosis. Followups neither create Stop receipts nor cure missing original receipts. Gap rows are available from the explicitly selected finite collector CLI, not the recovery operation/receipt lists.
+
+## Forward collection for a new operation
+
+The opt-in, readiness and declared/canonical `source_binding` contract is defined in the [Stop collection guide](completion-hook.md#forward-collection-for-a-new-operation).
+
+Recovery status checks saved original/v4 evidence, current operation ownership and matching DB rows without reading the transcript. Opted operations expose collection scope and `original_stop_status` (verified/pending/missing). These observations do not establish current source freshness or hook delivery, so `hook_delivery` remains unverified.
+
+Explicit retry uses the exact saved Stop path and revalidates its observed canonical identity, counters and ownership before import. Matching manual v4 evidence does not add a token event. A missing original anchor stays pending; old failed alias metadata is not rewritten or reconstructed.
+
+Missing Stop, pending import and verified measurement remain distinct. Coordinator, approval, unsupported-provider and undelivered-turn coverage stays unmeasured; `full_usage_complete` remains false. Collection status is separate from native exit and functional acceptance.

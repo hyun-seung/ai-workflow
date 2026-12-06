@@ -70,3 +70,5 @@
 
 
 새 eligible 일반 developer/reviewer 및 unplanned Batch 요청에는 현재 AI가 admission 전에 `result_requirement="required"`를 선택·고정하고 역할에 typed result report 제출 책임을 전달한다. 지원하지 않는 조합은 알리고 unchecked fallback으로 바꾸지 않는다. 직접/작은 요청과 과거 omitted 요청은 유지하며 앱 자동 가로채기가 아니다. 상세 API는 runtime/development-workflow.md를 따른다.
+
+새로 등록한 Orca/Codex 작업의 전방 사용량 수집이 필요하면 [Stop 수집 가이드](runtime/completion-hook.md)의 명시 operation opt-in과 사전 등록/준비 검사를 사용한다. 기존 작업 소급·후속 배정 상속·전체 사용량 완료로 해석하지 않는다.

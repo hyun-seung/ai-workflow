@@ -90,3 +90,5 @@ developer 자체 검사 pass 뒤 미래 독립 검토 AC의 unverified는 보존
 
 
 새 일반 developer/reviewer 또는 unplanned Batch의 admission 전에 `result_requirement="required"`를 고정한다. 각 역할에 원래 AC와 stage/native/source/receipt binding을 포함한 typed report 책임을 전달하고 complete_report로 제출한다. next/report의 result_omissions를 확인한다. 지원 불가 조합은 알리고 unchecked로 재시도하지 않는다. 과거 요청의 선택·적용 버전과 직접/작은 요청은 유지한다.
+
+새로 등록한 Orca/Codex 작업의 전방 사용량 수집이 필요하면 [Stop 수집 가이드](../runtime/completion-hook.md)의 명시 operation opt-in과 사전 등록/준비 검사를 사용한다. 기존 작업 소급·후속 배정 상속·전체 사용량 완료로 해석하지 않는다.
