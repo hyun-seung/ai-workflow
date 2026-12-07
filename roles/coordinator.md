@@ -1,5 +1,7 @@
 # 조율자
 
+이미 예약된 local Orca/Codex 한 stage의 명시 마감에는 [단일 closeout 계약](../runtime/completion.md#명시적-단일-stage-closeout)을 사용할 수 있다. stage 성공과 전체 요청 수용을 구분하고 원래 독립 검토·설계·결과 gate를 유지한다.
+
 사용자의 목표를 검증 가능한 작업으로 나누고, 담당자의 결과를 종합해 완료 여부를 판단한다.
 
 ## 입력과 책임

@@ -4,6 +4,11 @@
 
 No additional release notes yet.
 
+## 0.7.0 — explicit single-stage closeout; no tagged release
+
+- Added explicit single-stage closeout to the existing settle helper, retaining native defaults and checked result/design gates. Revalidate registered ownership on fresh work and historical replay; preserve partial progress and bounded release intent. Support the observed official requested-settings location and reject conflicting evidence.
+- After independent review, one newly reserved ordinary-required stage completed through the real helper entrypoint. Exact replay made no native calls and preserved DB rows and saved records; original policy restoration was confirmed. The earlier failed technical-stage attempt remains preserved. Other runtime combinations, full usage coverage and time/token savings are not established by this case.
+
 ## 0.6.0 — forward operation usage collection; no tagged release
 
 - Added explicit operation-scoped usage opt-in for new registered Orca/Codex starts, pre-invoke readiness checks, original Stop anchoring and later closed-turn collection. Preserve ownership checks and legacy behavior; keep declared source aliases and observed canonical provenance bound in immutable metadata.

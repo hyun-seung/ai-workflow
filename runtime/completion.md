@@ -1,5 +1,79 @@
 # 완료 기록과 임시 프로젝트 정리
 
+## 명시적 단일 stage closeout
+
+`scripts/settle_worker.py`의 `closeout(config, operation_id, key, directory, cli,
+release_settled=False, *, closeout_input)`은 예약된 local Orca/Codex 작업 하나의
+settle → attach → checked complete → Entry report를 연결한다. CLI는 기존 필수 인자에
+`--closeout-input /private/example/adopted-input.json`을 추가한다. 옵션 없는 API·성공
+CLI 출력·settle journal은 유지한다. 새 launch나 후속 stage 실행은 하지 않는다.
+
+입력의 정확한 필드는 `version`(정수 1), `binding`(원래 Controller binding),
+`controller`, `entry`(canonical private 절대 경로), `stage_id`, `mode`, `source`
+(현재 제품 snapshot의 소문자 64자리 hex), `stop_keys`, `receipt`, `result_report`다.
+stop_keys는 서로 다른 1~16개 hex이며 기존 receipt-key인 original이 첫 번째다.
+receipt와 일반 result_report 참조는 정확히
+`{"path":"/private/example/result.json","sha256":"<raw SHA256>"}`다.
+입력/각 참조 JSON은 UTF8 65536 bytes·깊이 24 이하, 중복 key/nonfinite 금지다.
+참조는 소유자 0600·일반 파일·단일 hardlink이며 symlink를 거절한다. 경로는 4096자,
+receipt ID는 비어 있지 않은 200자 이하다. descriptor와 pathname의 전후 identity 및
+raw hash를 확인한다. 전체 크기 제한도 함께 적용한다.
+
+mode `ordinary_required`는 원래 Entry/Controller의 result_requirement=required와
+기존 typed result_report를 요구한다. `technical`은 원래 required technical selection과
+technical receipt를 사용하며 result_report=null이다. 일반 developer/reviewer와 기술
+네 역할을 지원한다. Batch/role plan/profile/verification continuation/low_risk technical과
+미선택 일반 결과는 거절하고 unchecked 경로로 바꾸지 않는다.
+
+사전 검증은 before_controller Entry, 명시 수용, available native, 원래 요청/stage/intent/
+quota, 현재 source와 선택 Stop 전부를 확인한다. 기존 validator를 로컬 메모리 Controller에
+적용해 attach/complete를 사전 검증하며 실제 저장은 하지 않는다. 실제 API도 같은 gate를
+유지한다. 현재 request/actor/parent root는 기존 forward_owner로 항상 재확인한다.
+usage_forward 없는 original-only v1, report-only 재개와 historical replay도 포함한다.
+소유권 오류는 해당 호출의 native/control/checkpoint 변경 전에 거절한다.
+
+선택에는 original v1 anchor가 정확히 하나 필요하며 같은 operation/session/source의 닫힌
+v4 구간을 최대 15개 추가할 수 있다. measurement key 중복과 구간 겹침을 거절한다.
+각 saved receipt/metadata와 현재 SQLite event를 source-free 검증한다. 선택 밖의 정상
+구간은 허용한다. 원문 스캔·수집 재시도/import/usage 합산·수정은 하지 않는다.
+native는 original metadata의 provider session/task/dispatch/Orca session과 등록 actor에서
+도출한다. official worker-show에서 local host/run/task/dispatch, 정확한
+`structured:<Orca session>` incarnation과 `worker.startOptions.launch.requested`의
+codex 및 명시적 null model/effort를 확인한다. 기존 `dispatch.launch.requested`도
+지원하되 두 위치가 있으면 모두 유효하고 일치해야 하며, 누락·비정상 값은 거절한다.
+effective 설정은 requested 설정의 근거로 사용하지 않는다.
+exact exit 뒤 official terminal과 adopted receipt terminal이 같아야 complete한다.
+
+기존 settle 한도는 attempt당 show 최대 2회·명시 release 최대 1회다. release intent를 먼저
+저장하고 불명확한 응답을 다시 release하지 않는다. release 전 현재 닫힘 확인은 기존 primary
+Stop 검사에 맡긴다. failure/changes_requested/unverified/취소를 보존한다. stage 성공은
+전체 요청 수용이나 독립 검토 완료가 아니다.
+
+private `<operation>.closeout.lock`으로 호출을 직렬화한다. exclusive 0600 journal에
+immutable input/참조 hash, admission/operation/선택 증거 binding, settlement 참조와
+prepared/settled/attached/completed/reported checkpoint를 보존한다. journal은 65536 bytes,
+attempt 최대 100이며 다음 기록 공간을 미리 예약한다. 변경 입력으로 기록을 교체하지 않는다.
+잠금 순서는 closeout → Controller → settle journal → ledger다. 공개 attach/complete와
+Entry.report 호출 시 바깥 Controller/ledger 잠금을 해제한다. subsystem 사이 전역 원자성이나
+악의적인 동일 사용자 파일 교체 방어는 보장하지 않는다.
+
+중단 후 기존 settle journal과 정확한 completed receipt/일반 proof를 먼저 확인한다.
+완료 stage에는 다시 attach/complete하지 않고 report만 재개한다. 경쟁자가 stage를 바꾸었고
+정확한 receipt가 없으면 custody 오류로 멈춘다. reported replay는 historical이며
+fresh_observation=false다. 현재 소유권/저장 증거를 다시 확인하고 이후 제품 변경을 과거
+결과로 재판정하지 않는다. 재생성한 Entry report는 현재 요청의 보고서다. 원본 증거와
+부분 진행은 삭제·롤백하지 않는다.
+
+출력 필드는 version/input_digest/operation_id/stage_id/status/settlement_status/result_outcome/
+controller_phase/workflow_complete/replay/fresh_observation/links/collection/timing뿐이다.
+links는 controller/entry_report/journal/adopted_receipt다. collection은 selected_count,
+scope=selected_saved_stops, full_usage_complete=false다. summary는 4096 bytes 이하다.
+timing은 기존 phase 기록과 transport 포함 helper 처리 시간이며 provider/reconnect/approval/
+전체 업무 시간과 절감량은 unmeasured다. 상세 settle timing은 journal의 settlement_ref를 따른다.
+새 CLI 오류는 private argv/path를 출력하지 않는 고정 JSON이다. 종료 코드는 기록된 stage
+pass만 0, pending/nonpass는 1, 오류는 2다. 합성 검증과 실제 native 채택·Stop/usage/DB·
+정책 복원 확인은 별개다.
+
 한 요청의 여러 배정과 자원을 함께 마감하려면 [요청 단위 일괄 마감](request-completion.md)을 사용한다. 기능 수용 뒤 수집·전체 보관·별도 DB 사전 검증·Y/N 정리·실제 SQLite 마감을 연결하며, 이 문서의 단건 종료 검사를 재사용한다.
 
 조율자가 Orca 완료 알림을 받은 뒤 `scripts/finish_worker.py`를 한 번 호출한다. 종료한 정확한 worker의 native snapshot을 조회하고 [메타데이터 검사기](native-record.md)를 실행한다. 같은 dispatch·입력의 재호출은 저장된 결과를 반환하고 사용량을 다시 합산하지 않는다. 상시 서버·폴링·추가 에이전트는 만들지 않는다.

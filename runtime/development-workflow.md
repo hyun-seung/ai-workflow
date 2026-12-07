@@ -1,5 +1,7 @@
 # 기본 개발 흐름의 유한 상태 컨트롤러
 
+예약된 local Orca/Codex 한 stage의 settle·checked complete·보고 연결은 [명시 closeout](completion.md#명시적-단일-stage-closeout)을 참고한다. 기존 수용·독립 검토·기술 설계 gate와 요청 한도는 유지한다.
+
 `scripts/development_workflow.py`는 **현재 AI가** 다음에 실행할 역할과 native 동작을 확인하는 작은 로컬 컨트롤러다. 스크립트 자체는 모델·worker·프로세스를 생성하지 않으며 모델 API, 셸 실행, daemon, 자동 공개 기능이 없다. 별도 Codex 실행기로 fallback하지 않는다. 현재 AI가 의미를 판단하고 공식 native 도구로 실행·상태·종료를 확인한 뒤 아래 API에 관측값을 전달한다. 지침 연결만으로 모든 앱에 자동 적용되는 기능은 아니다.
 
 ## 명시적 개발 진입과 보고
