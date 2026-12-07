@@ -124,6 +124,8 @@ Python 호출은 `scripts`를 import 경로에 둔 뒤 `work_brief.run(command, 
 
 ## inspect
 
+조회 범위와 출력 잘림의 처리는 [세션 운용](session-practices.md#도구-출력과-누적-문맥-줄이기)을 따른다.
+
 ```sh
 python3 -B scripts/work_brief.py inspect artifacts/checks.json
 python3 -B scripts/work_brief.py inspect artifacts/checks.json --pointer /checks --pointer /status

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.1 — bounded coordinator reading guidance; no tagged release
+
+- Refined coordinator reading and reporting guidance to select relevant fields, retain private logs by reference and expand incomplete output only where needed. Existing inspection tools and verification gates remain; no automatic context rotation or measured token savings are claimed.
+
 ## 0.8.0 — explicit closed coordinator-turn collection; no tagged release
 
 - Added explicit schema2 closed coordinator-turn streaming selection with immutable reviewed prefix, initial/import source anchors and bounded compact evidence; legacy defaults remain. See [the operational contract](runtime/coordinator-collection-flow.md).
