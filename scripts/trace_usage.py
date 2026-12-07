@@ -11,6 +11,7 @@ from dispatch_usage import FIELDS, ROLE_IDS
 
 MAX_SAFE = 2**53 - 1
 SOURCE = 'codex.token_count.cumulative_delta.v1'
+RESPONSE_SOURCE = 'codex.token_usage_record.cumulative_delta.v1'
 
 
 def event_id(key):
@@ -47,6 +48,9 @@ def validate_usage(usage):
     if followup:
         expected.update({'message_bindings', 'assignment_provenance'})
     turn = type(version) is int and version in (2, 3)
+    response = isinstance(usage, dict) and usage.get('source') == RESPONSE_SOURCE
+    if response:
+        expected.add('response_records')
     if turn:
         expected.add('message_bindings' if version == 3 else 'message_sha256')
     if not isinstance(usage, dict) or set(usage) != expected:
@@ -54,7 +58,7 @@ def validate_usage(usage):
     u = usage
     if (type(u['version']) is not int or u['version'] not in ((2, 3) if turn else (4,) if followup else (1,)) or u['status'] != 'measured' or
             u['scope'] != ('native_turn' if turn else 'worker_followup' if followup else 'dispatch') or u['task_attributed'] is not True or u['issues'] != [] or
-            u['source'] != SOURCE or u['request_binding'] != ('explicit_native_turn' if turn else 'explicit_worker_followup' if followup else 'explicit') or
+            u['source'] not in (SOURCE, RESPONSE_SOURCE) or response and (not turn or version != 3) or u['request_binding'] != ('explicit_native_turn' if turn else 'explicit_worker_followup' if followup else 'explicit') or
             not isinstance(u['role'], str) or u['role'] not in ROLE_IDS):
         raise ValueError('Usage must be measured and explicitly attributed')
     for key in ('request_id', 'task_id', 'actor_id', 'session_id'):
@@ -138,6 +142,47 @@ def validate_usage(usage):
         validate_provenance(u)
         if u['message_bindings'][-1]['line'] >= min([i['line'] for i in u['increments']] + [u['final']['line']]):
             raise ValueError('worker_followup_message_binding_mismatch')
+    if response:
+        validate_response_records(u)
+
+
+def validate_response_records(u):
+    from native_record import ResponseSequence, TOKENS
+    from trace_store import stamp
+    records = u['response_records']
+    if not isinstance(records, list) or not 1 <= len(records) <= 8193:
+        raise ValueError('selected_response_invalid')
+    state = ResponseSequence(u['session_id'])
+    interval = u['interval']; baseline = u['baseline']
+    previous_line = 0; previous_time = None; increments = []
+    for index, record in enumerate(records):
+        if not isinstance(record, dict) or set(record) != {'line', 'time', 'payload'}:
+            raise ValueError('selected_response_invalid')
+        line = integer(record['line'], 1); p = record['payload']
+        if not isinstance(p, dict):
+            raise ValueError('selected_response_invalid')
+        if line <= previous_line or line >= interval['end_line']:
+            raise ValueError('selected_response_order')
+        time = stamp(record['time'])
+        if time is None or previous_time and time < previous_time:
+            raise ValueError('selected_response_order')
+        prior = line < interval['start_line']
+        if prior and (index != 0 or baseline['method'] != 'prior_turn_counter' or line != baseline['line']):
+            raise ValueError('selected_response_baseline')
+        if not prior and (line <= interval['binding_line'] or p.get('turn_id') != interval['native_turn_id']):
+            raise ValueError('selected_response_identity')
+        state.accept(p, dict(kind='task_started', turn_id=p.get('turn_id')), predecessor=prior)
+        if prior:
+            if (p['turn_id'] == interval['native_turn_id'] or baseline['time'] != record['time'] or
+                    baseline['values'] != {k:p['thread_token_usage'][k] for k in TOKENS}):
+                raise ValueError('selected_response_baseline')
+        elif p['usage']['total_tokens']:
+            increments.append(dict(line=line, time=record['time'], values={k:p['usage'][k] for k in TOKENS}))
+        previous_line = line; previous_time = time
+    if (baseline['method'] == 'prior_turn_counter' and records[0]['line'] != baseline['line'] or
+            u['increments'] != increments or u['final'] != dict(line=records[-1]['line'],
+                time=records[-1]['time'], values={k:records[-1]['payload']['thread_token_usage'][k] for k in TOKENS})):
+        raise ValueError('selected_response_reconciliation')
 
 
 def validate_provenance(u):
@@ -239,6 +284,8 @@ def reject_physical_conflict(a, b):
 def validate_owner_legacy(legacy, usage, *, strict_original=False):
     if not attributed(legacy):
         return
+    if usage.get('source') == RESPONSE_SOURCE and legacy.get('source') != RESPONSE_SOURCE:
+        raise ValueError('Legacy source needs explicit reconciliation')
     if usage.get('version') == 4 and compatible_original(legacy, usage):
         reject_physical_conflict(legacy, usage)
         return
@@ -292,6 +339,8 @@ def validate_store(store, row):
             raise ValueError('Physical usage owner mismatch')
         reject_physical_conflict(other, u)
     actor = json.loads(store.db.execute("SELECT body FROM records WHERE kind='actor' AND id=?", (row['actor_id'],)).fetchone()[0])
+    if u['source'] == RESPONSE_SOURCE and (actor['request_id'] != u['request_id'] or actor['role'] != 'coordinator'):
+        raise ValueError('selected_response_owner')
     if u['scope'] == 'native_turn' and (actor.get('parent_id') is not None or row['actor_id'] != u['actor_id']):
         raise ValueError('Coordinator turn requires its explicitly bound root actor')
     if u['version'] == 4 and (row['actor_id'] != u['assignment_provenance']['registered_actor_id'] or actor['request_id'] != u['request_id'] or actor['role'] != u['role']):

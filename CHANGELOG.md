@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.9.0 — explicit response-record accounting; no tagged release
+
+- Added explicit schema2 coordinator-only `token_usage_record` accounting with separate provenance, strict response and cumulative reconciliation, immutable review and append replay. Legacy malformed token_count remains a refusal; coverage is partial.
+- Separated the full-stream active boundary from retained selection witnesses so valid later turns do not cause a false rejection. After independent review, one genuine closed coordinator turn passed fresh DB clone import, append replay and restore/reimport with prior rows and immutable evidence preserved. Native stage closure and original policy restoration were verified separately. This does not establish whole-request coverage or time/token savings.
+
 ## 0.8.1 — bounded coordinator reading guidance; no tagged release
 
 - Refined coordinator reading and reporting guidance to select relevant fields, retain private logs by reference and expand incomplete output only where needed. Existing inspection tools and verification gates remain; no automatic context rotation or measured token savings are claimed.

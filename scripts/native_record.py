@@ -264,6 +264,9 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
     digest = hashlib.sha256()
     size = 0
     projection = _TurnProjection(selection) if selection else None
+    typed = bool(selection and selection.get('accounting_source') == 'token_usage_record')
+    response_state = ResponseSequence(session_id) if typed else None
+    active_boundary = None
     maximum = selection['scan_max_bytes'] if selection else MAX_BYTES
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
         before = os.fstat(stream.fileno())
@@ -315,7 +318,18 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
                 binding = assignment(p)
                 if binding:
                     assignments.append(dict(binding, line=n, context_line=contexts[-1]["line"] if contexts else None))
-            elif kind == "event_msg" and p.get("type") == "token_count":
+            elif typed and kind == 'token_usage_record':
+                observed_time = timestamp(row.get('timestamp'))
+                if (observed_time is None or response_state.previous_time is not None and
+                        observed_time < response_state.previous_time):
+                    raise ValueError('selected_response_order')
+                response_state.previous_time = observed_time
+                response_state.accept(p, active_boundary)
+                values = {k:p['thread_token_usage'][k] for k in TOKENS}
+                measurements.append(dict(line=n, time=timestamp(row.get('timestamp')), values=values,
+                    issue=None, last_values={k:p['usage'][k] for k in TOKENS}, last_issue=None,
+                    response_record=p))
+            elif not typed and kind == "event_msg" and p.get("type") == "token_count":
                 values, issue = tokens(p.get("info"))
                 last_values, last_issue = tokens(p.get('info'), 'last_token_usage')
                 measurements.append({"line": n, "time": timestamp(row.get("timestamp")),
@@ -325,8 +339,10 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
                     # Preserve this observation and its provenance, including as a baseline.
                     measurements[-1]['explicit_info_null'] = True
             elif kind == 'event_msg' and p.get('type') in {'task_started', 'task_complete', 'turn_aborted'}:
-                boundaries.append(dict(line=n, time=timestamp(row.get('timestamp')),
-                                       kind=p['type'], turn_id=label(p.get('turn_id'))))
+                # Global validation must not depend on witnesses pruned by projection.
+                active_boundary = dict(line=n, time=timestamp(row.get('timestamp')),
+                                       kind=p['type'], turn_id=label(p.get('turn_id')))
+                boundaries.append(active_boundary)
             if projection:
                 projection.retain((contexts, assignments, measurements, boundaries, user_lines), n, size, digest)
         after = os.fstat(stream.fileno())
@@ -345,10 +361,51 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
 
 
 def validate_source_selection(value):
-    if (not isinstance(value, dict) or set(value) != {'kind', 'scan_max_bytes'} or
+    if (not isinstance(value, dict) or set(value) not in ({'kind', 'scan_max_bytes'}, {'kind', 'scan_max_bytes', 'accounting_source'}) or
+            ('accounting_source' in value and value['accounting_source'] != 'token_usage_record') or
             value['kind'] != 'closed_coordinator_turn' or type(value['scan_max_bytes']) is not int or
             not 134217729 <= value['scan_max_bytes'] <= 1073741824):
         raise ValueError('selected_source_limit')
+
+
+class ResponseSequence:
+    """Validate the canonical family independently; never infer a thread baseline."""
+    def __init__(self, session):
+        self.session = session
+        self.previous = None
+        self.previous_time = None
+        self.seen = set()
+
+    def accept(self, p, boundary, *, predecessor=False):
+        keys = (*TOKENS, 'cache_write_input_tokens')
+        if not isinstance(p, dict) or set(p) != {'thread_id', 'session_id', 'turn_id', 'root_turn_id',
+                'response_id', 'usage', 'turn_token_usage', 'thread_token_usage'}:
+            raise ValueError('selected_response_invalid')
+        for k in ('thread_id', 'session_id', 'turn_id', 'root_turn_id', 'response_id'):
+            identifier(p.get(k))
+        if (p['thread_id'] != self.session or p['session_id'] != self.session or
+                p['root_turn_id'] != p['turn_id'] or not boundary or
+                boundary['kind'] != 'task_started' or boundary['turn_id'] != p['turn_id'] or
+                p['response_id'] in self.seen):
+            raise ValueError('selected_response_identity')
+        if len(self.seen) >= 100000: raise ValueError('selected_source_limit')
+        self.seen.add(p['response_id'])
+        for family in ('usage', 'turn_token_usage', 'thread_token_usage'):
+            v = p.get(family)
+            if (not isinstance(v, dict) or set(v) != set(keys) or
+                    any(type(v[k]) is not int or not 0 <= v[k] <= 2**53-1 for k in keys) or
+                    v['total_tokens'] != v['input_tokens'] + v['output_tokens'] or
+                    v['cached_input_tokens'] + v['cache_write_input_tokens'] > v['input_tokens'] or
+                    v['reasoning_output_tokens'] > v['output_tokens']):
+                raise ValueError('selected_response_counters')
+        prev = self.previous
+        for k in (() if predecessor and prev is None else keys):
+            turn_before = prev['turn_token_usage'][k] if prev and prev['turn_id'] == p['turn_id'] else 0
+            thread_before = prev['thread_token_usage'][k] if prev else 0
+            if (p['turn_token_usage'][k] - turn_before != p['usage'][k] or
+                    p['thread_token_usage'][k] - thread_before != p['usage'][k]):
+                raise ValueError('selected_response_reconciliation')
+        self.previous = p
 
 
 class _TurnProjection:
@@ -442,6 +499,8 @@ class _TurnProjection:
                 start_line=self.start['line'], end_line=self.end['line'], start_byte=self.start['byte'], end_byte=self.end['byte']),
             identity={k:identity[k] for k in ('dev','ino','uid')},
             metadata={k:data[k] for k in ('meta','inherited','contexts','assignments','measurements','boundaries','user_lines')})
+        if 'response_record' in next(iter(data['measurements']), {}):
+            descriptor['accounting_source'] = 'token_usage_record'
         # Post-window consistency witnesses are validated, but are not reviewed selected semantics.
         descriptor['metadata'] = {k:([v for v in value if v['line'] <= self.end['line']] if isinstance(value,list) else value)
                                   for k,value in descriptor['metadata'].items()}
@@ -488,9 +547,11 @@ class _SelectedSource:
         self.check()
         return self.data
 
-    def read_coordinator_turn(self, project, source, session, turn_id, scan_max_bytes, *, anchors=()):
+    def read_coordinator_turn(self, project, source, session, turn_id, scan_max_bytes, *, anchors=(), accounting_source=None):
         from draft_coordinator_binding import worker_source
         validate_source_selection(dict(kind='closed_coordinator_turn', scan_max_bytes=scan_max_bytes))
+        if accounting_source is not None and accounting_source != 'token_usage_record':
+            raise ValueError('selected_source_invalid')
         identifier(turn_id)
         if len(anchors) > 2 or any(not isinstance(a, dict) or set(a) != {'bytes', 'sha256'} or
                 type(a.get('bytes')) is not int or a['bytes'] < 0 or
@@ -498,13 +559,13 @@ class _SelectedSource:
             raise ValueError('selected_source_invalid')
         worker_source(str(source))
         before = _source_identity(source)
-        key = (str(project), str(source), session, turn_id, scan_max_bytes, json.dumps(anchors, sort_keys=True))
+        key = (str(project), str(source), session, turn_id, scan_max_bytes, json.dumps(anchors, sort_keys=True), accounting_source)
         if self.key is not None and key != self.key:
             raise ValueError('selected_source_invalid')
         if self.key is None:
             try:
                 data, identity = _read_session_snapshot(project, source, session, selection=dict(
-                    turn_id=turn_id, scan_max_bytes=scan_max_bytes, anchors=anchors))
+                    turn_id=turn_id, scan_max_bytes=scan_max_bytes, anchors=anchors, accounting_source=accounting_source))
             except ValueError as error:
                 reason = str(error)
                 if reason.startswith('selected_'): raise

@@ -83,7 +83,8 @@ def build(input_file, output_file, *, sources=None, anchors=()):
         validate_source_selection(data['source_selection'])
         worker_source(str(source))
         parsed = selected.read_coordinator_turn(project, source, data['session_id'], data['native_turn_id'],
-                    data['source_selection']['scan_max_bytes'], anchors=anchors)
+                    data['source_selection']['scan_max_bytes'], anchors=anchors,
+                    accounting_source=data['source_selection'].get('accounting_source'))
     else:
         parsed = selected.read(project, source, data['session_id'])
     starts = [b for b in parsed['boundaries'] if b['kind'] == 'task_started' and b['turn_id'] == data['native_turn_id']]

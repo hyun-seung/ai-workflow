@@ -104,3 +104,27 @@ PYTHONPATH=scripts:tests python3 -m unittest test_native_record test_native_turn
 replay는 최초 증거·DB origin·입력 해시·기존 행을 덮어쓰지 않는다. 응답의 `current_source_observation`은 이번 관측, `historical_record_reference`는 최초 증거 참조이며 `imported_source_observation_is_historical:true`로 구분한다. 현재 관측을 별도 이력으로 저장하지 않는다. 한 번 실패하면 일부 비공개 준비/증거/journal이 남을 수 있지만 DB는 staging/rollback 경계를 유지한다.
 
 새 모드의 고정 사유는 `selected_source_limit`, `selected_source_changed`, `selected_review_changed`, `selected_owner_changed`, `selected_source_invalid`, `selected_source_unavailable`과 기존 고정 검증 사유다. CLI는 비공개 입력·예외 원문을 출력하지 않는다. 준비의 부적격/미측정은 exit1, 잘못된 입력/승인/IO/충돌은 exit2다. synthetic >128MiB 선택·v1 기본 거부, append/replay, 5000 context 압축 수입과 변조/rollback 검사를 사용한다. 최종 독립 코드 검토, 실제 순수 closed root 턴 선택·DB 사본 수입/replay/기존 행·Stop/exit/사용량·원래 정책 복원은 부모의 별도 마감이다. 전체 사용량, 성능·토큰 절감은 미확인이다.
+
+## Explicit response-record accounting
+
+For schema2 closed coordinator-turn recipes only, add
+`"accounting_source": "token_usage_record"` to `source_selection`. The absent
+option retains token_count accounting, including refusal of contradictory compaction
+notifications. This is an explicit choice of separate evidence, not a repair of those
+notifications. Other values and worker/followup usage are unsupported.
+
+The selected family reads top-level `token_usage_record` events only. It validates
+session/thread, root/turn and unique response IDs, all six counters (including cache
+write), and reconciles every response with both turn and thread cumulative values.
+The complete scanned series must start at a reconciled zero; it never derives an
+unknown initial counter by subtraction. Selected later turns retain the preceding
+record and native boundary witnesses. Missing counters, identity mismatches, duplicates,
+out-of-window usage, unsafe integers and inconsistent chronology fail closed.
+
+Measured version3 usage declares `codex.token_usage_record.cumulative_delta.v1` and
+retains typed response witnesses for trace validation. The recipe, immutable review,
+source metadata and replay bind the choice. Existing limits, physical ownership checks,
+full-source anchors and staged atomic import remain applicable. Saved evidence and old
+DB rows are preserved; conflicts with earlier accounting require explicit resolution.
+Coverage remains partial selected coordinator-turn coverage. Native worker/Stop
+collection and other applications are outside this mode.

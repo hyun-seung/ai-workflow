@@ -1,5 +1,9 @@
 # 조율자 실행 턴의 토큰 수집
 
+schema2 선택 수집에서만 응답별 별도 계열을 명시할 수 있다. 옵션과 엄격한 실패 조건은
+[response-record accounting](coordinator-collection-flow.md#explicit-response-record-accounting)을 따른다.
+기본 token_count와 기존 저장 기록의 의미는 유지한다.
+
 하위 worker는 생성된 Orca 배정 머리말로 연결한다. 조율자의 일반 대화에는 그런 dispatch가 없으므로 `scripts/native_turn_record.py`는 별도의 명시 연결을 사용한다. dispatch ID를 만들거나 세션 누적값을 요청별로 복제하지 않는다. 현재 Orca·Codex의 닫힌 native 턴을 개별 측정한다. 여러 턴은 [논리 작업 묶음](trace-amendments.md)으로 연결한다.
 
 여러 닫힌 턴을 한 번에 수입하거나 Stop 미수신 worker의 확인된 원본을 함께 회수하려면 [요청별 명시 원본 수집](request-usage-collection.md)을 사용한다. 각 턴의 기존 측정 규칙을 유지하며, 전체 목록을 DB 사본에서 검증한 뒤 새 이벤트를 한 트랜잭션으로 수입한다. 자동 귀속이나 전체 조율 사용량의 완전 수집은 아니다.

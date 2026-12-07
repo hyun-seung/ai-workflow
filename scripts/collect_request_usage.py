@@ -283,7 +283,8 @@ def collect(manifest_file, directory, cli, *, approved_review_sha256=None):
                     old = read_json(dest)['source']
                     anchors.append(dict(bytes=old['bytes'], sha256=old['sha256']))
                 data = sources.read_coordinator_turn(project, t['session_file'], t['session_id'], b['native_turn_id'],
-                    t['source_selection']['scan_max_bytes'], anchors=anchors)
+                    t['source_selection']['scan_max_bytes'], anchors=anchors,
+                    accounting_source=t['source_selection'].get('accounting_source'))
                 rebuilt = flow.selected_review(reviewed['recipe'], recipe_raw, reviewed['recipe_file'],
                     config, config_raw, b, input_pins[t['binding_file']], m, data, initial)
                 if rebuilt != reviewed: raise ValueError('selected_review_changed')

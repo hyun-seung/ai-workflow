@@ -361,3 +361,159 @@ class SelectedFlowTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class ResponseRecordFlowTests(unittest.TestCase):
+    setUp = FlowTests.setUp
+    save = FlowTests.save
+    cli = FlowTests.cli
+    collect = FlowTests.collect
+    def selected(self):
+        from test_native_record import event
+        for n, index in enumerate((4, 9)):
+            def values(mult):
+                return dict(input_tokens=6*mult, output_tokens=2*mult,
+                    cached_input_tokens=3*mult, reasoning_output_tokens=mult,
+                    cache_write_input_tokens=0, total_tokens=8*mult)
+            self.f.rows[index] = event("token_usage_record", dict(thread_id="session_example",
+                session_id="session_example", turn_id="turn_"+str(n), root_turn_id="turn_"+str(n),
+                response_id="response_"+str(n), usage=values(1), turn_token_usage=values(1),
+                thread_token_usage=values(n+1)))
+        # A contradictory compaction notification remains invalid in legacy mode.
+        bad = fixtures.count((6,2,3,1),(0,0,0,0))
+        bad["payload"]["info"]["last_token_usage"]["total_tokens"] = 9
+        self.f.rows[5:5] = [fixtures.count((6,2,3,1),(6,2,3,1)), bad]
+        self.f.write_source()
+        self.data.update(schema_version=2, source_selection=dict(kind="closed_coordinator_turn",
+            scan_max_bytes=1073741824, accounting_source="token_usage_record"))
+        self.save()
+        result,code=flow.prepare(str(self.recipe),str(self.directory))
+        self.assertEqual(code,0,result)
+        return result["approve_sha256"]
+
+
+    def test_projected_turn_validates_all_later_response_boundaries(self):
+        import copy
+        import native_record
+        from test_native_record import event
+        self.selected()
+        payload = copy.deepcopy(next(row['payload'] for row in reversed(self.f.rows)
+            if row['type'] == 'token_usage_record'))
+        for n in (2, 3, 4):
+            later = copy.deepcopy(payload)
+            later.update(turn_id='turn_' + str(n), root_turn_id='turn_' + str(n),
+                response_id='response_' + str(n))
+            later['thread_token_usage'] = {k: v * (n + 1) for k, v in payload['usage'].items()}
+            self.f.rows.extend([boundary('task_started', later['turn_id']),
+                event('token_usage_record', later), boundary('task_complete', later['turn_id'])])
+        original = copy.deepcopy(self.f.rows)
+
+        def read():
+            self.f.write_source()
+            return native_record._SelectedSource().read_coordinator_turn(self.f.project,
+                self.f.inputs / 'source.jsonl', 'session_example', 'turn_0', 1073741824,
+                accounting_source='token_usage_record')
+
+        read()
+        # These records are outside the retained projection, but must still be validated.
+        for failure, expected in [('identity', 'selected_response_identity'),
+                ('duplicate', 'selected_response_identity'),
+                ('counter', 'selected_response_reconciliation'),
+                ('task_complete', 'selected_response_identity'),
+                ('turn_aborted', 'selected_response_identity')]:
+            with self.subTest(failure=failure):
+                self.f.rows = copy.deepcopy(original)
+                later = self.f.rows[-2]['payload']
+                if failure == 'identity':
+                    later['session_id'] = 'other_session'
+                elif failure == 'duplicate':
+                    later['response_id'] = 'response_0'
+                elif failure == 'counter':
+                    later['thread_token_usage']['input_tokens'] += 1
+                    later['thread_token_usage']['total_tokens'] += 1
+                else:
+                    self.f.rows.insert(-2, boundary(failure, later['turn_id']))
+                with self.assertRaisesRegex(ValueError, '^' + expected + '$'):
+                    read()
+
+    def test_compaction_explicit_api_cli_append_replay(self):
+        digest = self.selected()
+        review = json.loads((self.directory/"review.json").read_bytes())
+        self.assertEqual(review["turn_usage"]["source"], "codex.token_usage_record.cumulative_delta.v1")
+        self.assertEqual(review["turn_usage"]["measurements"]["total_tokens"],8)
+        prepared=self.cli();self.assertEqual(prepared.returncode,0,prepared.stdout+prepared.stderr)
+        before=self.f.data()
+        self.collect(digest)
+        after=self.f.data()
+        self.assertEqual(before["actors"],after["actors"])
+        self.assertTrue(all(e in after["events"] for e in before["events"]))
+        self.f.rows.append(boundary("task_started","later"));self.f.write_source()
+        result=self.cli("import","--approve-sha256",digest,"--orca-cli","forbidden")
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(after,self.f.data())
+        self.data["source_selection"].pop("accounting_source");self.save()
+        self.directory=self.f.root/"legacy"
+        result,code=flow.prepare(str(self.recipe),str(self.directory))
+        self.assertEqual(code,1,result)
+
+    def test_response_refusals_and_prior_turn_witness(self):
+        import copy
+        import native_record
+        import trace_usage
+        self.selected()
+        original=copy.deepcopy(self.f.rows)
+        # Reused response, identity, missing/detail/type/count and chronology failures.
+        mutations=[("response_id", "bad id"),("thread_id","other"),("session_id","other"),
+            ("root_turn_id","other"),("turn_id","other"),("usage",{}),
+            ("thread_token_usage",{}),("turn_token_usage",{})]
+        for key,value in mutations:
+            self.f.rows=copy.deepcopy(original);self.f.rows[4]["payload"][key]=value;self.f.write_source()
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    native_record._SelectedSource().read_coordinator_turn(self.f.project,self.f.inputs/"source.jsonl",
+                        "session_example","turn_0",1073741824,accounting_source="token_usage_record")
+        self.f.rows=original;self.f.write_source()
+        self.data["native_turn_id"]="turn_1";self.save();self.directory=self.f.root/"second"
+        result,code=flow.prepare(str(self.recipe),str(self.directory));self.assertEqual(code,0,result)
+        usage=json.loads((self.directory/"review.json").read_bytes())["turn_usage"]
+        self.assertEqual(usage["baseline"]["method"],"prior_turn_counter")
+        trace_usage.validate_usage(usage)
+        for key,value in [("source","unknown"),("version",4),("response_records",[])]:
+            changed=copy.deepcopy(usage);changed[key]=value
+            with self.assertRaises(ValueError):trace_usage.validate_usage(changed)
+        changed=copy.deepcopy(usage);changed["response_records"][-1]["payload"]=[]
+        with self.assertRaises(ValueError):trace_usage.validate_usage(changed)
+        self.collect(result["approve_sha256"])
+
+
+    def test_counter_duplicate_order_window_and_tamper_refusals(self):
+        import copy
+        import native_record
+        self.selected();original=copy.deepcopy(self.f.rows)
+        changes=[]
+        for family in ("usage","turn_token_usage","thread_token_usage"):
+            for key,value in [("total_tokens",9),("input_tokens",True),("cached_input_tokens",7),
+                    ("reasoning_output_tokens",3),("cache_write_input_tokens",4),("output_tokens",-1),
+                    ("input_tokens",2**53)]:
+                rows=copy.deepcopy(original);rows[4]["payload"][family][key]=value;changes.append(rows)
+        rows=copy.deepcopy(original);rows.insert(5,copy.deepcopy(rows[4]));changes.append(rows)
+        rows=copy.deepcopy(original);rows[11]["payload"]["response_id"]="response_0";changes.append(rows)
+        rows=copy.deepcopy(original);rows.insert(7,rows.pop(4));changes.append(rows)
+        rows=copy.deepcopy(original);rows[4]["timestamp"]="bad";changes.append(rows)
+        rows=copy.deepcopy(original);rows.pop(4);changes.append(rows)
+        for index,rows in enumerate(changes):
+            self.f.rows=rows;self.f.write_source()
+            with self.subTest(index=index):
+                with self.assertRaises(ValueError):native_record._SelectedSource().read_coordinator_turn(
+                    self.f.project,self.f.inputs/"source.jsonl","session_example","turn_0",1073741824,
+                    accounting_source="token_usage_record")
+        self.f.rows=original;self.f.write_source()
+        digest=json.loads((self.directory/"review.json").read_bytes())
+        approval=flow.sha(flow.canonical(digest));self.collect(approval);before=self.f.data()
+        raw=(self.directory/"review.json").read_bytes()
+        (self.directory/"review.json").write_bytes(raw+b" ")
+        with self.assertRaises(ValueError):self.collect(approval)
+        self.assertEqual(before,self.f.data())
+
+    test_physical_collision = SelectedFlowTests.test_v2_different_request_physical_collision_preserves_prior_rows
+    test_commit_atomicity = SelectedFlowTests.test_v2_guards_before_stage_and_commit

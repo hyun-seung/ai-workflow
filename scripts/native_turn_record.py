@@ -96,6 +96,11 @@ def collect_turn(data, binding):
                             data['measurements'], data['inherited'], True, 'explicit_native_turn')
     if result['interval'] is not None:
         result['interval']['binding_line'] = result['interval'].pop('assignment_line')
+    if data.get('source_selection', {}).get('accounting_source') == 'token_usage_record':
+        if not multi: return stop('selected_response_binding')
+        result['source'] = 'codex.token_usage_record.cumulative_delta.v1'
+        result['response_records'] = [dict(line=m['line'], time=m['time'], payload=m['response_record'])
+            for m in data['measurements'] if m['line'] < terminal['line']]
     return result
 
 
