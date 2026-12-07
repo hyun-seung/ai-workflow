@@ -205,7 +205,7 @@ class CloseoutTests(unittest.TestCase):
     data = SettleTests.data
     native = SettleTests.native
 
-    def setUp(self, technical_stage=None, ordinary_reviewer=False, forwarded=False):
+    def setUp(self, technical_stage=None, ordinary_reviewer=False, forwarded=False, shared=False):
         import development_workflow as dw
         from development_entry import Entry
         from test_development_result import report_for
@@ -268,6 +268,10 @@ class CloseoutTests(unittest.TestCase):
         self.ledger['operations']['example'] = self.operation
         self.ledger['requests']['sample-request'] = dict(max_active_workers=1,max_dispatches_per_request=6)
         self.write_ledger()
+        if shared:
+            self.operation["plan"].update(access_mode="shared-read-v1", reads=[str(self.project/"app.py")],
+                                          writes=[str(self.project/"output.py")] if shared=="mixed" else [])
+            self.write_ledger()
         self.stop=self.run_hook()
         self.r = dict(id='adopted', binding=self.c.binding, stage_id=view['stage_id'], native=self.n, observer='coordinator_example',
             source_tool='orca.orchestration.worker-show', terminal='succeeded', result=dict(outcome='pass',self_test='pass',
@@ -278,6 +282,116 @@ class CloseoutTests(unittest.TestCase):
         self.inp=dict(version=1,binding=self.c.binding,controller=str(self.c.path),entry=str(self.e.path),stage_id=view['stage_id'],
             mode='ordinary_required',source=self.r['result']['snapshot'],stop_keys=[self.key],receipt=self.ref(self.rpath),result_report=self.ref(self.report_path))
         if technical_stage is not None:self.inp.update(mode='technical',result_report=None)
+
+    def test_shared_closeout_success_and_exact_historical_replay(self):
+        f=CloseoutTests();f.setUp(shared="mixed")
+        try:
+            before=f.data()
+            with patch.object(sw, "orca", side_effect=[f.official_snap(live=True),
+                              dict(ok=True,result=dict(status="release_pending")),f.official_snap()]) as native:
+                result=f.close(True)
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual([c.args[2] for c in native.call_args_list], ["worker-show","worker-release","worker-show"])
+            saved={p:p.read_bytes() for p in f.output.glob("*.json")}
+            f.source.unlink()
+            with patch.object(sw, "orca") as native:
+                for _ in range(2):
+                    replay=f.close()
+                    self.assertEqual(replay["status"], "historical")
+                    self.assertFalse(replay["fresh_observation"])
+            native.assert_not_called()
+            self.assertEqual(saved,{p:p.read_bytes() for p in saved})
+            self.assertEqual(before,f.data())
+        finally:f.doCleanups()
+
+    def test_shared_access_refusals_fresh_and_historical_before_mutation(self):
+        cases = [dict(access_mode=None), dict(access_mode='other'), dict(access_mode=[]),
+                 dict(reads=None), dict(reads='app.py'), dict(reads=[1]), dict(reads=['']),
+                 dict(reads=['../escape']), dict(reads=['app.py']), dict(reads=['./app.py']),
+                 dict(reads=['app.py']*129), dict(writes=None), dict(writes=['../escape']),
+                 dict(reads=['app.py/child']), dict(reads=['pipe']), dict(reads=['link']),
+                 dict(reads=['missing/../app.py']), dict(reads=['x/ '*129])]
+        for historical in (False, True):
+            for change in cases + ['missing_access_mode', 'missing_reads', 'missing_writes', 'sorted', 'duplicate']:
+                with self.subTest(historical=historical, change=change):
+                    f=CloseoutTests();f.setUp(shared=True)
+                    try:
+                        if historical:
+                            with patch.object(sw,'orca',return_value=f.snap()):f.close()
+                        os.mkfifo(f.project/'pipe')
+                        (f.project/'link').symlink_to(f.project/'app.py')
+                        plan=f.operation['plan']
+                        if isinstance(change,dict):
+                            plan.update(change)
+                            for field in ('reads','writes'):
+                                if isinstance(plan.get(field),list):
+                                    plan[field]=[str(f.project/x) if isinstance(x,str) and x in ('pipe','link','app.py/child') else x for x in plan[field]]
+                        elif change.startswith('missing_'):plan.pop(change.removeprefix('missing_'))
+                        elif change=='duplicate':plan['reads']*=2
+                        else:plan['reads']=[str(f.project/'z'),str(f.project/'app.py')]
+                        f.write_ledger()
+                        paths=[f.c.path,f.e.path,Path(f.config['ledger']),*f.output.glob('*.json')]
+                        before={p:p.read_bytes() for p in paths};db=f.data()
+                        with patch.object(sw,'orca') as native,patch.object(f.c.__class__,'attach') as attach:
+                            with self.assertRaises(ValueError):f.close(True)
+                        native.assert_not_called();attach.assert_not_called()
+                        self.assertEqual(before,{p:p.read_bytes() for p in paths});self.assertEqual(db,f.data())
+                        if not historical:self.assertFalse((f.output/'example.closeout.json').exists())
+                    finally:f.doCleanups()
+
+    def test_shared_valid_plan_drift_and_result_conflicts_refuse(self):
+        for drift in ('plan','report','source'):
+            with self.subTest(drift=drift):
+                f=CloseoutTests();f.setUp(shared=True)
+                try:
+                    if drift=='plan':
+                        f.operation['plan']['reads']=[str(f.project/'other')];f.write_ledger()
+                    elif drift=='report':
+                        report=json.loads(f.report_path.read_text());report['result']['self_test']='fail'
+                        f.save(f.report_path,report);f.inp['result_report']=f.ref(f.report_path)
+                    else:(f.project/'app.py').write_text('changed')
+                    before=f.c.path.read_bytes(),f.data()
+                    with patch.object(sw,'orca') as native:
+                        with self.assertRaises(ValueError):f.close()
+                    native.assert_not_called();self.assertFalse((f.output/'example.closeout.json').exists())
+                    self.assertEqual(before,(f.c.path.read_bytes(),f.data()))
+                finally:f.doCleanups()
+
+    def test_shared_unsupported_technical_and_plan_combinations(self):
+        for field in ('technical','profile','access','routing','development_profile','routing_choice','dispatch_brief','previous','worktree','action','model','effort'):
+            with self.subTest(field=field):
+                f=CloseoutTests();f.setUp(shared=True,technical_stage=0 if field=='technical' else None)
+                try:
+                    if field!='technical':f.operation['plan'][field]='unsupported';f.write_ledger()
+                    before=f.c.path.read_bytes(),f.data()
+                    with patch.object(sw,'orca') as native:
+                        with self.assertRaisesRegex(ValueError,'closeout_unsupported_plan'):f.close()
+                    native.assert_not_called();self.assertFalse((f.output/'example.closeout.json').exists())
+                    self.assertEqual(before,(f.c.path.read_bytes(),f.data()))
+                finally:f.doCleanups()
+
+    def test_shared_actual_cli_success_replay_and_private_failure(self):
+        f=CloseoutTests();f.setUp(shared=True)
+        try:
+            cli=f.private/'fake-orca';calls=f.private/'native-calls'
+            cli.write_text('#!'+sys.executable+'\nfrom pathlib import Path\nimport json\np=Path('+repr(str(calls))+')\np.write_text(p.read_text()+"show\\n" if p.exists() else "show\\n")\nprint('+repr(json.dumps(f.official_snap()))+')\n')
+            cli.chmod(0o700)
+            inp=f.private/'closeout-input.json';f.save(inp,f.inp)
+            args=[sys.executable,sw.__file__,'--config',str(f.config_path),'--operation-id','example','--receipt-key',f.key,
+                  '--directory',str(f.output),'--orca-cli',str(cli),'--closeout-input',str(inp)]
+            before=f.data()
+            for status in ('completed','historical','historical'):
+                child=subprocess.run(args,capture_output=True,text=True,timeout=10)
+                self.assertEqual(child.returncode,0,child.stdout+child.stderr);self.assertEqual(child.stderr,'')
+                self.assertEqual(json.loads(child.stdout)['status'],status)
+            self.assertEqual(calls.read_text(),'show\n');self.assertEqual(before,f.data())
+            saved=(f.output/'example.closeout.json').read_bytes()
+            f.operation['plan']['reads']=['PRIVATE_SENTINEL'];f.write_ledger()
+            child=subprocess.run(args,capture_output=True,text=True,timeout=10)
+            self.assertEqual(child.returncode,2);self.assertEqual(child.stderr,'')
+            self.assertEqual(json.loads(child.stdout),dict(status='error',issue='closeout_failed'))
+            self.assertEqual(calls.read_text(),'show\n');self.assertEqual(saved,(f.output/'example.closeout.json').read_bytes())
+        finally:f.doCleanups()
 
     def ref(self,path):
         import hashlib
@@ -466,7 +580,7 @@ class CloseoutTests(unittest.TestCase):
     def test_checkpoints_crash_resume_and_changed_input_custody(self):
         for target in ('settled','attached','completed'):
             with self.subTest(target=target):
-                f=CloseoutTests();f.setUp()
+                f=CloseoutTests();f.setUp(shared=True)
                 try:
                     real=sw.save
                     def crash(path,value,project):
@@ -529,7 +643,7 @@ class CloseoutTests(unittest.TestCase):
     def test_owner_rechecks_before_each_mutation(self):
         for target in (1,2,3,4):
             with self.subTest(target=target):
-                f=CloseoutTests();f.setUp();calls=[];real=sw.hook.forward_owner
+                f=CloseoutTests();f.setUp(shared=True);calls=[];real=sw.hook.forward_owner
                 try:
                     before=f.data()['events']
                     def drift(*args):

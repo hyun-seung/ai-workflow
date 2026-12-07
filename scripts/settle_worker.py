@@ -16,7 +16,7 @@ import time
 
 import completion_hook as hook
 import completion_recovery as recovery
-from dispatch_guard import ACTIVE, Ledger, lineage
+from dispatch_guard import ACTIVE, Ledger, lineage, normalize_access
 from lifecycle_io import digest, exited, locked, now, orca, private_file, read_json, save
 from native_record import identifier
 from startup import executable_for
@@ -285,8 +285,14 @@ def closeout(config, operation_id, key, directory, cli, release_settled=False, *
         if (op['request_id'] != c.binding['request_id'] or plan['project'] != config['project'] or
                 plan.get('agent') != 'codex' or plan.get('action', 'start') != 'start' or
                 plan.get('worktree', 'current') != 'current' or plan.get('previous') is not None or
-                any(plan.get(k) is not None for k in ('model', 'effort', 'access', 'profile', 'routing', 'development_profile', 'routing_choice', 'dispatch_brief', 'access_mode'))):
+                any(plan.get(k) is not None for k in ('model', 'effort', 'access', 'profile', 'routing', 'development_profile', 'routing_choice', 'dispatch_brief'))):
             raise ValueError('closeout_unsupported_plan')
+        if 'access_mode' in plan or 'reads' in plan:
+            if inp['mode'] != 'ordinary_required':
+                raise ValueError('closeout_unsupported_plan')
+            access = normalize_access(Path(config['project']), plan)
+            if access != {k: plan.get(k) for k in ('access_mode', 'reads', 'writes')}:
+                raise ValueError('closeout_noncanonical_access')
         # Required even for original-only v1 receipts without usage_forward.
         hook.forward_owner(config, op['request_id'], collection)
         rows = []; originals = []; records = []; measurements = set()

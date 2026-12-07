@@ -4,7 +4,8 @@
 
 `scripts/settle_worker.py`의 `closeout(config, operation_id, key, directory, cli,
 release_settled=False, *, closeout_input)`은 예약된 local Orca/Codex 작업 하나의
-settle → attach → checked complete → Entry report를 연결한다. CLI는 기존 필수 인자에
+settle → attach → checked complete → Entry report를 연결한다. 단일 helper 진입점은 내부
+검사/API와 아래 한도 내 native 호출을 수행한다. CLI는 기존 필수 인자에
 `--closeout-input /private/example/adopted-input.json`을 추가한다. 옵션 없는 API·성공
 CLI 출력·settle journal은 유지한다. 새 launch나 후속 stage 실행은 하지 않는다.
 
@@ -24,6 +25,15 @@ mode `ordinary_required`는 원래 Entry/Controller의 result_requirement=requir
 technical receipt를 사용하며 result_report=null이다. 일반 developer/reviewer와 기술
 네 역할을 지원한다. Batch/role plan/profile/verification continuation/low_risk technical과
 미선택 일반 결과는 거절하고 unchecked 경로로 바꾸지 않는다.
+
+`ordinary_required`의 명시적 `shared-read-v1` plan도 같은 입력으로 마감한다.
+기존 guard의 reads/writes 목록 한도·깊이·프로젝트 포함·파일시스템 검사를 재사용하고,
+저장된 목록이 정규화 결과와 정확히 같아야 한다. access_mode/reads 누락·비정상 값,
+비정규 경로·symlink·검증할 수 없는 scope는 거절한다. checkpoint/native/control 변경 전과
+historical replay에도 선언을 재검증하며 원래 Stop/operation binding과의 변경은 거절한다.
+기술 shared-read 조합은 지원하지 않는다. 다른 작업의 예약·동시성·용량을 다시 계산하지
+않으며 파일 identity의 지속 인증이나 자식 파일 스캔은 하지 않는다.
+
 
 사전 검증은 before_controller Entry, 명시 수용, available native, 원래 요청/stage/intent/
 quota, 현재 source와 선택 Stop 전부를 확인한다. 기존 validator를 로컬 메모리 Controller에

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.9.1 — shared-read closeout compatibility; no tagged release
+
+- Allow explicit ordinary-required `shared-read-v1` stage closeout through the existing helper, revalidating canonical bounded access declarations before mutations and historical replay. Technical shared-read remains unsupported; native defaults and checked result/Stop/ownership gates remain.
+- After independent code review, one genuine shared-read reviewer stage completed through the helper. Exact replay made no further native calls and preserved DB rows and saved usage evidence; exact native closure and original policy restoration were verified. Synthetic API and CLI checks cover refusal and checkpoint recovery. Whole-workflow time and token savings remain unmeasured.
+
 ## 0.9.0 — explicit response-record accounting; no tagged release
 
 - Added explicit schema2 coordinator-only `token_usage_record` accounting with separate provenance, strict response and cumulative reconciliation, immutable review and append replay. Legacy malformed token_count remains a refusal; coverage is partial.
