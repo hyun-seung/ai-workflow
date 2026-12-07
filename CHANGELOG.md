@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clarified the evidence required before collecting separate approval-review usage; approval IDs and execution settings are not token measurements. Keep unsupported historical gaps unmeasured and distinguish them from actionable follow-up work.
+
 - Connected office-author guidance to explicitly selected private feedback profiles, separating observations, candidate categories and confirmed preferences. Distinguish shared writing standards, document-specific choices and file defects; compare feedback within its document/version scope and preserve essential explanations while removing duplication. This is guidance, without automatic export, background collection or new model invocation.
 
 ## 0.9.1 — shared-read closeout compatibility; no tagged release
