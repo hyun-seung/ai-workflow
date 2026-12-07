@@ -42,7 +42,7 @@ class DraftBindingTests(unittest.TestCase):
 
     def run_cli(self):
         return subprocess.run([sys.executable, str(Path(draft.__file__)), '--input', str(self.recipe),
-                               '--output', str(self.output)], capture_output=True, text=True)
+                               '--output', str(self.output)], capture_output=True, text=True, timeout=30)
 
     def test_binding_import_replay_and_private_content(self):
         self.fixture.multi_binding(); self.save()
@@ -170,7 +170,7 @@ class WorkerDraftTests(unittest.TestCase):
 
     def cli(self, flags=None):
         return subprocess.run([sys.executable, draft.__file__] + (flags if flags is not None else
-            ["--worker", "--input", str(self.recipe), "--output", str(self.output)]), capture_output=True, text=True)
+            ["--worker", "--input", str(self.recipe), "--output", str(self.output)]), capture_output=True, text=True, timeout=30)
 
     def test_exact_fixture_unicode_digest_replay_and_no_actions(self):
         from lifecycle_io import digest

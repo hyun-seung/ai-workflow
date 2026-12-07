@@ -19,6 +19,9 @@ from dispatch_usage import collect as collect_dispatch_usage, ROLE_IDS
 
 MAX_BYTES = 128 * 1024 * 1024
 MAX_LINE_BYTES = 8 * 1024 * 1024
+SELECTED_MAX_LINES = 2000000
+SELECTED_MAX_INTERVAL = 67108864
+SELECTED_MAX_METADATA = 8388608
 ID = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}"
 FIELDS = ("reviewer", "approval_policy", "model", "effort", "sandbox_mode")
 TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens",
@@ -243,7 +246,7 @@ def launch_requested(snapshot, target, stage="requested"):
                 'path': str(path), 'sha256': hashlib.sha256(raw).hexdigest()})
 
 
-def _read_session_snapshot(project, session_file, session_id, archived_project=False):
+def _read_session_snapshot(project, session_file, session_id, archived_project=False, *, selection=None):
     """Read metadata only from one explicit, stable Orca/Codex source."""
     original = Path(project).expanduser()
     if archived_project and not original.is_absolute():
@@ -260,9 +263,11 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
     meta = None
     digest = hashlib.sha256()
     size = 0
-    with path.open("rb") as stream:
+    projection = _TurnProjection(selection) if selection else None
+    maximum = selection['scan_max_bytes'] if selection else MAX_BYTES
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_BYTES:
+        if not stat.S_ISREG(before.st_mode) or before.st_size > maximum:
             raise ValueError("session_file_limit")
         n = 0
         while True:
@@ -271,8 +276,10 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
                 break
             n += 1
             size += len(raw)
-            if len(raw) > MAX_LINE_BYTES or size > MAX_BYTES:
+            if len(raw) > MAX_LINE_BYTES or size > maximum:
                 raise ValueError("session_file_limit")
+            if projection:
+                projection.raw(raw, n, size, digest)
             digest.update(raw)
             if not raw.strip():
                 continue
@@ -320,6 +327,8 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
             elif kind == 'event_msg' and p.get('type') in {'task_started', 'task_complete', 'turn_aborted'}:
                 boundaries.append(dict(line=n, time=timestamp(row.get('timestamp')),
                                        kind=p['type'], turn_id=label(p.get('turn_id'))))
+            if projection:
+                projection.retain((contexts, assignments, measurements, boundaries, user_lines), n, size, digest)
         after = os.fstat(stream.fileno())
     current = path.stat()
     fingerprint = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
@@ -330,7 +339,117 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
     data = dict(project=project, path=path, contexts=contexts, assignments=assignments,
                 measurements=measurements, boundaries=boundaries, user_lines=user_lines,
                 inherited=inherited, meta=meta, sha256=digest.hexdigest(), size=size, lines=n)
+    if projection:
+        data.update(projection.finish(data, current))
     return data, fingerprint(current)
+
+
+def validate_source_selection(value):
+    if (not isinstance(value, dict) or set(value) != {'kind', 'scan_max_bytes'} or
+            value['kind'] != 'closed_coordinator_turn' or type(value['scan_max_bytes']) is not int or
+            not 134217729 <= value['scan_max_bytes'] <= 1073741824):
+        raise ValueError('selected_source_limit')
+
+
+class _TurnProjection:
+    """Bounded original metadata witnesses, with raw hashes computed during the scan."""
+    def __init__(self, selection):
+        self.turn = selection['turn_id']
+        self.anchors = [(a, hashlib.sha256()) for a in selection['anchors']]
+        self.start = self.end = None
+        self.prefix = None
+        self.interval = hashlib.sha256()
+        self.next_start = False
+        self.outside = False
+        self.starts = self.terminals = 0
+        self.retained_bytes = 0
+        self.selected_counts = [0] * 5
+
+    def raw(self, raw, line, end, digest):
+        if line > SELECTED_MAX_LINES or not raw.endswith(b'\n'):
+            raise ValueError('selected_source_limit' if line > SELECTED_MAX_LINES else 'selected_source_invalid')
+        self.current_raw = raw
+        self.offset = end - len(raw)
+        for anchor, hashed in self.anchors:
+            hashed.update(raw[:max(0, min(len(raw), anchor['bytes'] - self.offset))])
+        if self.start and not self.end:
+            self.interval.update(raw)
+            if end - self.start['byte'] > SELECTED_MAX_INTERVAL:
+                raise ValueError('selected_source_limit')
+
+    def retain(self, arrays, line, size, digest):
+        contexts, assignments, measurements, boundaries, users = arrays
+        new = [a[-1] if a and a[-1]['line'] == line else None for a in arrays]
+        boundary = new[3]
+        for item in new:
+            if item: item.update(start_byte=self.offset, end_byte=size)
+        if boundary and boundary['turn_id'] == self.turn:
+            if boundary['kind'] == 'task_started': self.starts += 1
+            else: self.terminals += 1
+            if self.starts > 1 or self.terminals > 1:
+                raise ValueError('selected_source_invalid')
+        if not self.start and boundary and boundary['kind'] == 'task_started' and boundary['turn_id'] == self.turn:
+            self.start = dict(line=line, byte=self.offset)
+            self.interval.update(self.current_raw)
+        if not self.start:
+            contexts[:] = contexts[-1:]
+            measurements[:] = measurements[-1:]
+            assignments.clear(); users.clear()
+            starts = [b for b in boundaries if b['kind'] == 'task_started']
+            ends = [b for b in boundaries if b['kind'] != 'task_started']
+            witnesses = starts[:2] + starts[-1:] + ends[-1:]
+            boundaries[:] = sorted({b['line']: b for b in witnesses}.values(), key=lambda b:b['line'])
+            self.retained_bytes = sum(len(json.dumps(a, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()) for a in arrays)
+        elif not self.end:
+            for index, item in enumerate(new):
+                if item:
+                    self.selected_counts[index] += 1
+                    self.retained_bytes += len(json.dumps(item, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()) + 1
+            if boundary and boundary['kind'] in ('task_complete', 'turn_aborted'):
+                self.end = dict(line=line, byte=size)
+                self.prefix = digest.hexdigest()
+        else:
+            # Only original first-next-start and outside-counter witnesses survive.
+            for index, item in enumerate(new):
+                if not item: continue
+                keep = False
+                if index == 3 and item['kind'] == 'task_started' and not self.next_start:
+                    self.next_start = True; keep = True
+                if index == 2 and not self.next_start and not self.outside:
+                    self.outside = True; keep = True
+                if not keep: arrays[index].pop()
+                else:
+                    self.retained_bytes += len(json.dumps(item, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()) + 1
+        self.current_raw = None
+        if (self.selected_counts[4] > 1000 or self.selected_counts[2] > 8192 or self.selected_counts[0] > 8192 or
+                sum(self.selected_counts) > 16384):
+            raise ValueError('selected_source_limit')
+        if self.retained_bytes > SELECTED_MAX_METADATA - 4096:
+            retained = dict(zip(('contexts','assignments','measurements','boundaries','user_lines'), arrays))
+            if len(json.dumps(retained, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()) > SELECTED_MAX_METADATA:
+                raise ValueError('selected_source_limit')
+
+    def finish(self, data, info):
+        if not self.start or not self.end:
+            raise ValueError('selected_source_unavailable')
+        for anchor, hashed in self.anchors:
+            if data['size'] < anchor['bytes'] or hashed.hexdigest() != anchor['sha256']:
+                raise ValueError('selected_source_changed')
+        identity = {k:getattr(info, 'st_' + k) for k in ('dev','ino','uid','size','mtime_ns','ctime_ns')}
+        descriptor = dict(kind='closed_coordinator_turn',
+            prefix=dict(sha256=self.prefix, bytes=self.end['byte'], end_line=self.end['line']),
+            interval=dict(sha256=self.interval.hexdigest(), bytes=self.end['byte']-self.start['byte'],
+                start_line=self.start['line'], end_line=self.end['line'], start_byte=self.start['byte'], end_byte=self.end['byte']),
+            identity={k:identity[k] for k in ('dev','ino','uid')},
+            metadata={k:data[k] for k in ('meta','inherited','contexts','assignments','measurements','boundaries','user_lines')})
+        # Post-window consistency witnesses are validated, but are not reviewed selected semantics.
+        descriptor['metadata'] = {k:([v for v in value if v['line'] <= self.end['line']] if isinstance(value,list) else value)
+                                  for k,value in descriptor['metadata'].items()}
+        retained = dict(descriptor, metadata={k:data[k] for k in descriptor['metadata']})
+        if len(json.dumps(retained, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()) > SELECTED_MAX_METADATA:
+            raise ValueError('selected_source_limit')
+        return dict(source_selection=descriptor, full_observation=dict(sha256=data['sha256'], bytes=data['size'],
+                    lines=data['lines'], identity=identity))
 
 
 def read_session(project, session_file, session_id, archived_project=False):
@@ -355,16 +474,47 @@ class _SelectedSource:
     def check(self):
         for path, identity in self.guards.items():
             if _source_identity(path) != identity:
-                raise ValueError('session_changed_during_read')
+                raise ValueError('selected_source_changed' if self.key and len(self.key) > 3 else 'session_changed_during_read')
 
     def read(self, project, source, session):
         self.check()
+        if self.key and len(self.key) > 3:
+            raise ValueError('selected_source_invalid')
         key = (str(Path(project).resolve(strict=True)), str(source), session)
         if key != self.key:
             data, identity = _read_session_snapshot(project, source, session)
             self.guards[str(data['path'])] = identity
             self.key, self.data = key, data
         self.check()
+        return self.data
+
+    def read_coordinator_turn(self, project, source, session, turn_id, scan_max_bytes, *, anchors=()):
+        from draft_coordinator_binding import worker_source
+        validate_source_selection(dict(kind='closed_coordinator_turn', scan_max_bytes=scan_max_bytes))
+        identifier(turn_id)
+        if len(anchors) > 2 or any(not isinstance(a, dict) or set(a) != {'bytes', 'sha256'} or
+                type(a.get('bytes')) is not int or a['bytes'] < 0 or
+                not isinstance(a.get('sha256'), str) or not re.fullmatch('[a-f0-9]{64}', a['sha256']) for a in anchors):
+            raise ValueError('selected_source_invalid')
+        worker_source(str(source))
+        before = _source_identity(source)
+        key = (str(project), str(source), session, turn_id, scan_max_bytes, json.dumps(anchors, sort_keys=True))
+        if self.key is not None and key != self.key:
+            raise ValueError('selected_source_invalid')
+        if self.key is None:
+            try:
+                data, identity = _read_session_snapshot(project, source, session, selection=dict(
+                    turn_id=turn_id, scan_max_bytes=scan_max_bytes, anchors=anchors))
+            except ValueError as error:
+                reason = str(error)
+                if reason.startswith('selected_'): raise
+                raise ValueError('selected_source_limit' if reason == 'session_file_limit' else 'selected_source_invalid') from None
+            self.key, self.data = key, data
+            self.guards[str(data['path'])] = identity
+            if before != identity:
+                raise ValueError('selected_source_changed')
+        self.check()
+        worker_source(str(source))
         return self.data
 
 

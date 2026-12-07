@@ -106,23 +106,27 @@ def inspect_turn(project, session_file, session_id, binding):
 
 def _inspect_parsed_turn(data, binding):
     usage = collect_turn(data, binding)
-    return dict(schema_version=1, kind='orca_codex_coordinator_turn', environment='orca', provider='codex',
+    record = dict(schema_version=1, kind='orca_codex_coordinator_turn', environment='orca', provider='codex',
                 recorded_at=datetime.now(timezone.utc).isoformat(), project=str(data['project']), session=data['meta'],
                 source=dict(path=str(data['path']), sha256=data['sha256'], bytes=data['size'], lines=data['lines']),
                 turn_binding=binding, turn_usage=usage, live_state_verified=False, task_acceptance_evaluated=False,
                 limitations=['single_closed_native_turn_only', 'explicit_logical_binding_not_source_identity',
                              'not_whole_request_usage', 'no_tool_token_allocation', 'not_a_trace_bundle'])
+    if 'source_selection' in data:
+        record['source']['identity'] = data['full_observation']['identity']
+        record['source_selection'] = data['source_selection']
+    return record
 
 
-def load_binding(filename):
+def load_binding(filename, *, max_bytes=1024 * 1024):
     path = Path(filename).resolve(strict=True)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_size > 1024 * 1024:
+        if not stat.S_ISREG(before.st_mode) or before.st_size > max_bytes:
             raise ValueError('invalid_turn_binding_file')
-        raw = stream.read(1024 * 1024 + 1); after = os.fstat(stream.fileno())
+        raw = stream.read(max_bytes + 1); after = os.fstat(stream.fileno())
     fingerprint = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-    if len(raw) > 1024 * 1024 or fingerprint(before) != fingerprint(after) or fingerprint(after) != fingerprint(path.stat()):
+    if len(raw) > max_bytes or fingerprint(before) != fingerprint(after) or fingerprint(after) != fingerprint(path.stat()):
         raise ValueError('turn_binding_file_changed_or_oversized')
     return path, raw, json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
 

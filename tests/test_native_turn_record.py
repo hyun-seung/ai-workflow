@@ -16,6 +16,50 @@ from test_native_record import event, context, assigned
 from test_dispatch_usage import boundary, count
 
 
+class SelectedCounterValidationTests(unittest.TestCase):
+    def test_original_counter_and_boundary_gates_are_not_filtered(self):
+        import test_collect_request_usage as fixtures
+        from native_record import _SelectedSource, read_session
+        from native_turn_record import collect_turn
+        f=fixtures.CollectionTests(); f.setUp(); self.addCleanup(f.doCleanups)
+        original=copy.deepcopy(f.rows)
+        cases=[]
+        def case(name, mutate, turn='turn_0'):
+            rows=copy.deepcopy(original); mutate(rows); cases.append((name,rows,turn))
+        case('invalid_last_increment',lambda r:r.__setitem__(4,count((101,20,70,5),(100,20,70,5))))
+        case('missing_last',lambda r:r[4]['payload']['info'].pop('last_token_usage'))
+        case('missing_usage',lambda r:r.pop(4))
+        case('explicit_null_baseline',lambda r:r[4]['payload'].__setitem__('info',None),'turn_1')
+        case('invalid_baseline',lambda r:r[4]['payload']['info']['total_token_usage'].__setitem__('input_tokens',-1),'turn_1')
+        case('inherited_first',lambda r:r[0]['payload'].__setitem__('parent_id','parent'))
+        case('late_null',lambda r:r.insert(5,event('event_msg',dict(type='token_count',info=None))))
+        case('bad_routing',lambda r:r[3]['payload'].__setitem__('internal_chat_message_metadata_passthrough',None))
+        case('overlap',lambda r:r.insert(5,boundary('task_started','nested')))
+        case('aborted',lambda r:r.__setitem__(5,boundary('turn_aborted','turn_0')))
+        case('worker_assignment',lambda r:r.insert(4,assigned()))
+        case('prior_cardinality',lambda r:r.__setitem__(slice(1,1),[boundary('task_started','prior'),boundary('task_complete','prior')]))
+        case('open',lambda r:r.__delitem__(slice(5,None)))
+        for name,rows,turn in cases:
+            with self.subTest(name=name):
+                f.rows=rows; f.write_source(); path=f.inputs/'source.jsonl'
+                full=read_session(f.project,path,'session_example')
+                start=next(b['line'] for b in full['boundaries'] if b['kind']=='task_started' and b['turn_id']==turn)
+                end=next((b['line'] for b in full['boundaries'] if b['line']>start and b['kind']!='task_started'),float('inf'))
+                users=[u for u in full['user_lines'] if start<u['line']<end]
+                binding=dict(schema_version=2,request_id='sample-request',actor_id='sample-coordinator',task_id='one',
+                    native_turn_id=turn,role='coordinator',scope='single_work',
+                    messages=[dict(line=u['line'],sha256=u['content_sha256']) for u in users])
+                expected=collect_turn(full,binding)
+                self.assertNotEqual(expected['status'],'measured')
+                try:
+                    selected=_SelectedSource().read_coordinator_turn(f.project,path,'session_example',turn,1073741824)
+                except ValueError as error:
+                    self.assertEqual(name,'open'); self.assertEqual(str(error),'selected_source_unavailable')
+                    continue
+                actual=collect_turn(selected,binding)
+                self.assertEqual(actual,expected)
+
+
 class NativeTurnTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
@@ -224,16 +268,16 @@ class NativeTurnTests(unittest.TestCase):
               '--project',str(self.root),'--session-file',str(self.source),'--session-id','session_example',
               '--binding',str(binding),'--output',str(output)]
         # Output must be outside the target project.
-        result=subprocess.run(args,capture_output=True,text=True)
+        result=subprocess.run(args,capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,2)
         self.assertFalse(output.exists())
         other=tempfile.TemporaryDirectory();self.addCleanup(other.cleanup)
         output=Path(other.name).resolve()/'private/record.json';args[-1]=str(output)
-        result=subprocess.run(args,capture_output=True,text=True)
+        result=subprocess.run(args,capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(output.stat().st_mode & 0o777,0o600)
         before=output.read_bytes()
-        self.assertEqual(subprocess.run(args,capture_output=True).returncode,2)
+        self.assertEqual(subprocess.run(args,capture_output=True,timeout=30).returncode,2)
         self.assertEqual(output.read_bytes(),before)
 
 

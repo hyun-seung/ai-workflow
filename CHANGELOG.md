@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-No additional release notes yet.
+## 0.8.0 — explicit closed coordinator-turn collection; no tagged release
+
+- Added explicit schema2 closed coordinator-turn streaming selection with immutable reviewed prefix, initial/import source anchors and bounded compact evidence; legacy defaults remain. See [the operational contract](runtime/coordinator-collection-flow.md).
+- Fixed legacy ownership comparisons that treated null dispatch IDs from different coordinators as the same dispatch. After independent review, one explicitly selected real closed coordinator turn passed clone and actual DB import, append replay, clone restore/reimport and prior-row preservation. Original failures remain preserved. This establishes partial selected-turn collection, not full usage coverage or savings.
 
 ## 0.7.0 — explicit single-stage closeout; no tagged release
 

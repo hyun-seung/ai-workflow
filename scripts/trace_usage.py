@@ -270,7 +270,7 @@ def validate_legacy_actor(store, row):
                 raise ValueError('worker_followup_owner_mismatch')
             validate_owner_legacy(legacy, usage, strict_original=strict_original)
         else:
-            if legacy.get('dispatch_id') == usage.get('dispatch_id'): raise ValueError('Physical usage owner mismatch')
+            if isinstance(legacy.get('dispatch_id'), str) and legacy['dispatch_id'] == usage.get('dispatch_id'): raise ValueError('Physical usage owner mismatch')
             reject_physical_conflict(legacy, usage)
     for (body,) in store.db.execute("SELECT body FROM records WHERE kind='actor' AND id!=?", (row['id'],)):
         other = json.loads(body).get('usage', {})
@@ -286,7 +286,9 @@ def validate_store(store, row):
     others = [json.loads(body) for (body,) in others]
     for e in others:
         other = e['detail']['usage']
-        if e['actor_id'] != row['actor_id'] and (other.get('dispatch_id') == u.get('dispatch_id') or compatible_original(other, u)):
+        if e['actor_id'] != row['actor_id'] and (
+                isinstance(other.get('dispatch_id'), str) and other['dispatch_id'] == u.get('dispatch_id') or
+                compatible_original(other, u)):
             raise ValueError('Physical usage owner mismatch')
         reject_physical_conflict(other, u)
     actor = json.loads(store.db.execute("SELECT body FROM records WHERE kind='actor' AND id=?", (row['actor_id'],)).fetchone()[0])
@@ -307,7 +309,7 @@ def validate_store(store, row):
     for (body,) in store.db.execute("SELECT body FROM records WHERE kind='actor' AND id!=?", (row['actor_id'],)):
         other_actor = json.loads(body); prior = other_actor.get('usage', {})
         if attributed(prior):
-            if prior.get('dispatch_id') == u.get('dispatch_id'): raise ValueError('Physical usage owner mismatch')
+            if isinstance(prior.get('dispatch_id'), str) and prior['dispatch_id'] == u.get('dispatch_id'): raise ValueError('Physical usage owner mismatch')
             reject_physical_conflict(prior, u)
 
 

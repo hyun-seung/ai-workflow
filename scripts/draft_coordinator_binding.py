@@ -48,16 +48,18 @@ def root(data):
         actors = [a for a in bundle['actors'] if a['id'] == data['actor_id']]
         require(len(actors) == 1 and actors[0]['request_id'] == data['request_id'] and
                 actors[0]['role'] == 'coordinator' and actors[0].get('parent_id') is None)
+        return actors[0]
     finally:
         store.close()
 
 
-def build(input_file, output_file):
+def build(input_file, output_file, *, sources=None, anchors=()):
     recipe = path(input_file)
     identity = _source_identity(recipe)
     _, raw_recipe, data = load_binding(recipe)
-    require(isinstance(data, dict) and set(data) == FIELDS)
-    require(type(data['schema_version']) is int and data['schema_version'] == 1 and
+    v2 = isinstance(data, dict) and type(data.get('schema_version')) is int and data['schema_version'] == 2
+    require(isinstance(data, dict) and set(data) == FIELDS | ({'source_selection'} if v2 else set()))
+    require(type(data['schema_version']) is int and data['schema_version'] in (1, 2) and
             data['scope'] == 'single_work')
     for key in ('request_id', 'actor_id', 'task_id', 'session_id', 'native_turn_id'):
         identifier(data[key])
@@ -75,8 +77,15 @@ def build(input_file, output_file):
     private_file(output, project)
     if output.exists(): path(str(output))
     root(data)
-    selected = _SelectedSource()
-    parsed = selected.read(project, source, data['session_id'])
+    selected = sources if sources is not None else _SelectedSource()
+    if v2:
+        from native_record import validate_source_selection
+        validate_source_selection(data['source_selection'])
+        worker_source(str(source))
+        parsed = selected.read_coordinator_turn(project, source, data['session_id'], data['native_turn_id'],
+                    data['source_selection']['scan_max_bytes'], anchors=anchors)
+    else:
+        parsed = selected.read(project, source, data['session_id'])
     starts = [b for b in parsed['boundaries'] if b['kind'] == 'task_started' and b['turn_id'] == data['native_turn_id']]
     # A placeholder allows the existing collector to report missing/open boundaries.
     users = []

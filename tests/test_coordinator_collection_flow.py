@@ -31,7 +31,7 @@ class FlowTests(unittest.TestCase):
 
     def cli(self, mode='prepare', *extra):
         return subprocess.run([sys.executable, flow.__file__, mode, '--input', str(self.recipe),
-            '--directory', str(self.directory), *extra], capture_output=True, text=True)
+            '--directory', str(self.directory), *extra], capture_output=True, text=True, timeout=30)
 
     def prepare(self):
         result = self.cli(); self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -157,6 +157,207 @@ class FlowTests(unittest.TestCase):
         result,code=flow.prepare(str(self.recipe),str(other));self.assertEqual(code,0)
         with self.assertRaises(ValueError):flow.run_import(str(self.recipe),str(other),result['approve_sha256'],'unused')
         self.assertEqual(before,self.f.data())
+
+
+class SelectedFlowTests(unittest.TestCase):
+    setUp = FlowTests.setUp
+    save = FlowTests.save
+    cli = FlowTests.cli
+    collect = FlowTests.collect
+
+    def selected(self):
+        self.data.update(schema_version=2, source_selection=dict(kind='closed_coordinator_turn', scan_max_bytes=1073741824))
+        self.save()
+        result, code = flow.prepare(str(self.recipe), str(self.directory))
+        self.assertEqual(code, 0, result)
+        return result['approve_sha256']
+
+    def test_one_scan_append_replay_immutable_provenance_and_anchors(self):
+        import native_record
+        original = native_record._read_session_snapshot
+        with mock.patch.object(native_record, '_read_session_snapshot', wraps=original) as scan:
+            digest = self.selected(); self.assertEqual(scan.call_count, 1)
+        review = (self.directory/'review.json').read_bytes()
+        source = self.f.inputs/'source.jsonl'
+        self.f.rows += [boundary('task_started','later')]; self.f.write_source()
+        with mock.patch.object(native_record, '_read_session_snapshot', wraps=original) as scan:
+            result = self.collect(digest); self.assertEqual(scan.call_count, 1)
+        saved = self.f.out/'selected.turn.0.json'; historical = saved.read_bytes(); before = self.f.data()
+        self.f.rows += [fixtures.context()]; self.f.write_source()
+        result = self.collect(digest)
+        self.assertTrue(result['replay']); self.assertTrue(result['imported_source_observation_is_historical'])
+        self.assertGreater(result['current_source_observation']['bytes'], json.loads(historical)['source']['bytes'])
+        self.assertEqual(saved.read_bytes(), historical); self.assertEqual(self.f.data(), before)
+        self.assertEqual((self.directory/'review.json').read_bytes(), review)
+        # Initial EOF included turn_1; changing that suffix must refuse too.
+        original_bytes = source.read_bytes()
+        source.write_bytes(original_bytes.replace(b'turn_1', b'turn_x'))
+        with self.assertRaises(ValueError): self.collect(digest)
+        source.write_bytes(original_bytes)
+        source.write_bytes(original_bytes.replace(b'later', b'other'))
+        with self.assertRaises(ValueError): self.collect(digest)
+        source.write_bytes(original_bytes)
+        source.write_bytes(original_bytes[:-10])
+        with self.assertRaises(ValueError): self.collect(digest)
+        source.write_bytes(original_bytes)
+        replacement = source.with_suffix('.new'); replacement.write_bytes(original_bytes); replacement.replace(source)
+        with self.assertRaises(ValueError): self.collect(digest)
+        self.assertEqual(self.f.data(), before)
+
+    def test_v2_approval_and_private_cli_errors(self):
+        digest = self.selected(); before = self.f.data()
+        with self.assertRaises(ValueError):
+            flow.collector.collect(str(self.directory/'manifest.json'), str(self.f.out), 'forbidden')
+        for approval in (None, '0'*64):
+            with self.assertRaises(ValueError): self.collect(approval)
+        for extra in (['--unknown','PRIVATE_ARGUMENT'], ['--unknown=PRIVATE_ARGUMENT'], ['--approve-sha256=PRIVATE_ARGUMENT']):
+            result = self.cli('import', *extra)
+            self.assertEqual(result.returncode,2); self.assertNotIn('PRIVATE_ARGUMENT',result.stdout+result.stderr)
+        self.assertEqual(before,self.f.data())
+
+    def test_v2_guards_before_stage_and_commit(self):
+        digest = self.selected(); before = self.f.data()
+        import collect_request_usage as collector
+        original = collector.import_usage
+        def mutate(clone, *args):
+            value = original(clone,*args)
+            with (self.f.inputs/'source.jsonl').open('ab') as stream: stream.write(b'\n')
+            return value
+        with mock.patch.object(collector,'import_usage',side_effect=mutate):
+            with self.assertRaises((ValueError, fixtures.collector.sqlite3.Error)): self.collect(digest)
+        self.assertEqual(before,self.f.data())
+
+    def test_v1_append_stays_refused(self):
+        digest = FlowTests.prepare(self)
+        self.f.rows += [boundary('task_started','later')]; self.f.write_source()
+        with self.assertRaises(ValueError): self.collect(digest)
+
+    def test_5000_context_compact_evidence_replay_and_tamper(self):
+        context = fixtures.context(model='m'*200, effort='e'*200, approvals_reviewer='r'*200,
+            approval_policy='a'*200, sandbox_policy=dict(type='s'*200,network_access=False))
+        self.f.rows[3:3] = [context]*5000; self.f.write_source()
+        before = self.f.data(); digest = self.selected()
+        self.collect(digest); after = self.f.data()
+        self.assertEqual(before['actors'],after['actors'])
+        self.assertTrue(all(row in after['events'] for row in before['events']))
+        dest = self.f.out/'selected.turn.0.json'; raw = dest.read_bytes(); saved = json.loads(raw)
+        self.assertLessEqual(len(raw),8388608)
+        review_file = self.directory/'review.json'; review_raw = review_file.read_bytes(); reviewed=json.loads(review_raw)
+        selection=saved['source_selection']
+        self.assertNotIn('metadata',selection)
+        self.assertEqual(selection['selected_metadata_sha256'],flow.sha(flow.canonical(reviewed['source_selection']['metadata'])))
+        self.f.rows += [boundary('task_started','later')]; self.f.write_source()
+        replay=self.collect(digest)
+        self.assertTrue(replay['replay']); self.assertEqual(after,self.f.data()); self.assertEqual(raw,dest.read_bytes())
+        for key,value in [('selected_metadata_sha256','0'*64),('review_reference',dict(path=str(self.directory/'missing'),sha256='0'*64)),
+                          ('initial_observation_reference',dict(path=str(self.directory/'missing'),sha256='0'*64))]:
+            with self.subTest(key=key):
+                changed=json.loads(raw); changed['source_selection'][key]=value; dest.write_bytes(flow.canonical(changed))
+                with self.assertRaises(ValueError):self.collect(digest)
+                dest.write_bytes(raw)
+        review_file.write_bytes(review_raw+b' ')
+        with self.assertRaises(ValueError):self.collect(digest)
+        review_file.write_bytes(review_raw)
+        self.f.rows[3]=fixtures.context(model='changed');self.f.write_source()
+        with self.assertRaises(ValueError):self.collect(digest)
+        self.assertEqual(after,self.f.data())
+
+    def test_final_evidence_limit_before_publication(self):
+        # Exercise the actual serialized-byte boundary without another large source.
+        collector=flow.collector; current=dict(payload='')
+        overhead=len(flow.canonical(current)); current['payload']='x'*(8388608-overhead)
+        dest=self.f.root/'evidence'/'boundary.json'
+        dest.parent.mkdir(mode=0o700)
+        collector.stable_record(dest,current,self.f.project,compact=True)
+        self.assertEqual(dest.stat().st_size,8388608)
+        current['payload']+='x'; other=dest.with_name('oversized.json')
+        with self.assertRaisesRegex(ValueError,'selected_source_limit'):
+            collector.stable_record(other,current,self.f.project,compact=True)
+        self.assertFalse(other.exists())
+
+    def test_v2_real_cli_prepare_import_replay(self):
+        self.data.update(schema_version=2,source_selection=dict(kind='closed_coordinator_turn',scan_max_bytes=1073741824));self.save()
+        digest=FlowTests.prepare(self)
+        for _ in range(2):
+            result=self.cli('import','--approve-sha256',digest,'--orca-cli','forbidden-native')
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertFalse(json.loads(result.stdout)['full_usage_complete'])
+        self.assertEqual(len([e for e in self.f.data()['events'] if e['kind']=='usage']),1)
+        self.assertNotIn('SYNTHETIC_PRIVATE_TEXT',(self.directory/'review.json').read_text())
+
+    def test_v2_input_actor_drift_and_commit_rollback(self):
+        collector=flow.collector; digest=self.selected(); before=self.f.data()
+        row=self.f.store.db.execute("SELECT body FROM records WHERE kind='actor' AND id='sample-coordinator'").fetchone()[0]
+        for key,value in [('role','reviewer'),('parent_id','sample-worker'),('environment','changed')]:
+            actor=json.loads(row);actor[key]=value
+            self.f.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-coordinator'",(json.dumps(actor),));self.f.store.db.commit()
+            with self.assertRaises(ValueError):self.collect(digest)
+            self.f.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-coordinator'",(row,));self.f.store.db.commit()
+        config=self.f.inputs/'config.json';raw=config.read_bytes();config.write_bytes(raw+b' ')
+        with self.assertRaises(ValueError):self.collect(digest)
+        config.write_bytes(raw)
+        with mock.patch.dict(os.environ,ORCA_AGENT_SESSION_ID='other'):
+            with self.assertRaises(ValueError):self.collect(digest)
+        original=collector._inspect_parsed_turn
+        def late_input(*args):
+            result=original(*args);self.recipe.write_bytes(self.recipe.read_bytes()+b' ');return result
+        recipe_raw=self.recipe.read_bytes()
+        with mock.patch.object(collector,'_inspect_parsed_turn',side_effect=late_input):
+            with self.assertRaises(ValueError):self.collect(digest)
+        self.recipe.write_bytes(recipe_raw)
+        import_bundle=collector.Store.import_bundle
+        def at_commit(store,bundle):
+            if store.path==self.f.db:
+                with (self.f.inputs/'source.jsonl').open('ab') as stream:stream.write(b'\n')
+            return import_bundle(store,bundle)
+        with mock.patch.object(collector.Store,'import_bundle',at_commit):
+            with self.assertRaises(collector.sqlite3.DatabaseError):self.collect(digest)
+        self.assertEqual(before,self.f.data())
+
+    def test_v2_different_request_physical_collision_preserves_prior_rows(self):
+        digest=self.selected();self.collect(digest);before=self.f.data()
+        sample=fixtures.load_bundle(Path(__file__).parent/'fixtures/traces/sample.json')
+        request=dict(sample['requests'][0],id='other-request')
+        actor=dict(next(a for a in sample['actors'] if a['id']=='sample-coordinator'),
+            id='other-coordinator',request_id='other-request')
+        self.f.store.import_bundle(dict(schema_version=1,requests=[request],actors=[actor],events=[],collections=[]))
+        other_before=self.f.store.request('other-request')
+        self.data.update(request_id='other-request',actor_id='other-coordinator',task_id='other-task',
+            collection_id='other-collection',collection_directory=str(self.f.root/'other-output'))
+        self.directory=self.f.root/'other-prepared';self.save()
+        result,code=flow.prepare(str(self.recipe),str(self.directory));self.assertEqual(code,0)
+        with self.assertRaises(ValueError):self.collect(result['approve_sha256'])
+        self.assertEqual(before,self.f.data());self.assertEqual(other_before,self.f.store.request('other-request'))
+
+    def test_source_input_actor_rechecked_after_scan_and_at_commit(self):
+        import native_record
+        collector=flow.collector;digest=self.selected();before=self.f.data()
+        source=self.f.inputs/'source.jsonl';source_raw=source.read_bytes();recipe_raw=self.recipe.read_bytes()
+        root_raw=self.f.store.db.execute("SELECT body FROM records WHERE kind='actor' AND id='sample-coordinator'").fetchone()[0]
+        def actor(body):
+            self.f.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-coordinator'",(body,));self.f.store.db.commit()
+        def mutate(kind):
+            if kind=='source':source.write_bytes(source_raw+b'\n')
+            elif kind=='input':self.recipe.write_bytes(recipe_raw+b' ')
+            else:actor(json.dumps(dict(json.loads(root_raw),environment='changed')))
+        for phase in ('after_scan','commit'):
+            for kind in ('source','input','actor'):
+                with self.subTest(phase=phase,kind=kind):
+                    if phase=='after_scan':
+                        original=native_record._SelectedSource.read_coordinator_turn
+                        def scanned(reader,*args,**kwargs):
+                            data=original(reader,*args,**kwargs);mutate(kind);return data
+                        patcher=mock.patch.object(native_record._SelectedSource,'read_coordinator_turn',scanned)
+                    else:
+                        original_import=collector.Store.import_bundle
+                        def commit(store,bundle):
+                            if store.path==self.f.db:mutate(kind)
+                            return original_import(store,bundle)
+                        patcher=mock.patch.object(collector.Store,'import_bundle',commit)
+                    with patcher:
+                        with self.assertRaises((ValueError,collector.sqlite3.DatabaseError)):self.collect(digest)
+                    source.write_bytes(source_raw);self.recipe.write_bytes(recipe_raw);actor(root_raw)
+                    self.assertEqual(before,self.f.data())
 
 
 if __name__=='__main__':unittest.main()

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -35,17 +36,23 @@ def load_manifest(filename):
     p, raw, m = load_binding(filename)
     bounded_json(m)
     shape(m, 'schema_version id hook_config request_id coordinator_id coordinator_turns worker_sources')
-    if type(m['schema_version']) is not int or m['schema_version'] != 1:
+    if type(m['schema_version']) is not int or m['schema_version'] not in (1, 2):
         raise ValueError('invalid_manifest_version')
+    v2 = m['schema_version'] == 2
     for k in ('id', 'request_id', 'coordinator_id'): identifier(m[k])
     path(m['hook_config'])
     if any(not isinstance(m[k], list) for k in ('coordinator_turns', 'worker_sources')):
         raise ValueError('invalid_manifest_items')
     if not 1 <= len(m['coordinator_turns']) + len(m['worker_sources']) <= 100:
         raise ValueError('manifest_item_limit')
+    if v2 and (len(m['coordinator_turns']) != 1 or m['worker_sources']):
+        raise ValueError('selected_source_invalid')
     seen = set()
     for t in m['coordinator_turns']:
-        shape(t, 'session_file session_id binding_file task_title')
+        shape(t, 'session_file session_id binding_file task_title' + (' source_selection review_file' if v2 else ''))
+        if v2:
+            from native_record import validate_source_selection
+            validate_source_selection(t['source_selection']); path(t['review_file'])
         path(t['session_file']); path(t['binding_file']); identifier(t['session_id'])
         if not isinstance(t['task_title'], str) or not 1 <= len(t['task_title'].strip()) <= 200:
             raise ValueError('invalid_task_title')
@@ -65,8 +72,15 @@ def load_manifest(filename):
     return p, raw, m
 
 
-def stable_record(destination, current, project, worker=None):
+def stable_record(destination, current, project, worker=None, *, compact=False):
     """Retain original bytes, but only after validating today's source."""
+    if compact:
+        from coordinator_collection_flow import canonical
+        from draft_coordinator_binding import worker_path
+        encoded = canonical(current)
+        if len(encoded) > 8388608:
+            raise ValueError('selected_source_limit')
+        if destination.exists(): worker_path(str(destination), project)
     if destination.exists():
         saved = read_json(destination)
         if worker:
@@ -80,8 +94,14 @@ def stable_record(destination, current, project, worker=None):
                 if saved[k] != current[k]: raise ValueError('coordinator_measurement_changed')
             if saved['source']['path'] != current['source']['path']:
                 raise ValueError('coordinator_source_changed')
+            if saved.get('source_selection') != current.get('source_selection'):
+                raise ValueError('selected_review_changed')
         return saved
-    save(destination, current, project)
+    if compact:
+        from coordinator_collection_flow import write_exact
+        write_exact(destination, encoded, project, max_bytes=8388608)
+    else:
+        save(destination, current, project)
     return current
 
 
@@ -127,8 +147,12 @@ def fresh_native(cli, operation, directory, project, *, metadata_only=False):
     return evidence
 
 
-def collect(manifest_file, directory, cli):
+def collect(manifest_file, directory, cli, *, approved_review_sha256=None):
     manifest_path, raw, m = load_manifest(manifest_file)
+    v2 = m['schema_version'] == 2
+    if v2 and (not isinstance(approved_review_sha256, str) or
+               not re.fullmatch('[a-f0-9]{64}', approved_review_sha256)):
+        raise ValueError('selected_review_changed')
     config = load_config(m['hook_config']); project = Path(config['project'])
     if os.environ.get('ORCA_AGENT_SESSION_ID') != config['coordinator']:
         raise ValueError('native_coordinator_environment_mismatch')
@@ -149,6 +173,45 @@ def collect(manifest_file, directory, cli):
     bindings = []; operations = []; native = set(); selections = []
     selected_mode = any('selection_file' in w for w in m['worker_sources'])
     input_pins = {str(p): p.read_bytes() for p in (manifest_path, Path(m['hook_config']), Path(config['ledger']))}
+    reviewed = initial = None
+    if v2:
+        import coordinator_collection_flow as flow
+        import draft_coordinator_binding as draft
+        t = m['coordinator_turns'][0]
+        rp = draft.worker_path(t['review_file'], project)
+        _, rr, reviewed = load_binding(rp, max_bytes=16 * 1024 * 1024)
+        if (rr != flow.canonical(reviewed) or flow.sha(rr) != approved_review_sha256 or
+                reviewed['schema_version'] != 2 or reviewed['manifest'] != m or
+                raw != flow.canonical(m)):
+            raise ValueError('selected_review_changed')
+        initial_path = rp.parent / 'initial-observation.json'
+        for p in (rp, initial_path, Path(reviewed['recipe_file']), rp.parent / 'draft-recipe.json'):
+            draft.worker_path(str(p), project)
+            input_pins[str(p)] = load_binding(p, max_bytes=16 * 1024 * 1024)[1]
+        initial = read_json(initial_path)
+        db_info = draft.worker_path(config['trace_db'], project).stat()
+        db_identity = (db_info.st_dev, db_info.st_ino, db_info.st_uid)
+        recipe_raw = input_pins[reviewed['recipe_file']]
+        if (flow.sha(flow.canonical(initial)) != reviewed['initial_observation_sha256'] or
+                flow.sha(recipe_raw) != reviewed['recipe_sha256'] or
+                load_binding(reviewed['recipe_file'])[2] != reviewed['recipe']):
+            raise ValueError('selected_review_changed')
+        if (input_pins[str(initial_path)] != flow.canonical(initial) or
+                input_pins[str(rp.parent / 'draft-recipe.json')] != flow.canonical(
+                    {k:reviewed['recipe'][k] for k in draft.FIELDS | {'source_selection'}})):
+            raise ValueError('selected_review_changed')
+        def recheck_selected():
+            sources.check()
+            draft.worker_source(t['session_file'])
+            info = draft.worker_path(config['trace_db'], project).stat()
+            if (info.st_dev, info.st_ino, info.st_uid) != db_identity:
+                raise ValueError('selected_owner_changed')
+            for name, content in input_pins.items():
+                draft.worker_path(name, project)
+                if load_binding(name, max_bytes=16 * 1024 * 1024)[1] != content: raise ValueError('selected_review_changed')
+            if (os.environ.get('ORCA_AGENT_SESSION_ID') != config['coordinator'] or
+                    draft.root(reviewed['recipe']) != reviewed['root_actor']):
+                raise ValueError('selected_owner_changed')
     for t in m['coordinator_turns']:
         bp, br, b = load_binding(t['binding_file']); bounded_json(b); validate_binding(b)
         if b['request_id'] != m['request_id'] or b['actor_id'] != m['coordinator_id']:
@@ -212,17 +275,42 @@ def collect(manifest_file, directory, cli):
         opened = {}
         turns = enumerate(zip(m['coordinator_turns'], bindings))
         for i, (t, b) in sorted(turns, key=lambda item: (item[1][0]['session_file'], item[1][0]['session_id'])):
-            data = sources.read(project, t['session_file'], t['session_id'])
+            dest = private_file(directory / (m['id'] + '.turn.' + str(i) + '.json'), project)
+            if v2:
+                if b['schema_version'] != 2: raise ValueError('selected_review_changed')
+                anchors = [dict(bytes=initial['bytes'], sha256=initial['sha256'])]
+                if dest.exists():
+                    old = read_json(dest)['source']
+                    anchors.append(dict(bytes=old['bytes'], sha256=old['sha256']))
+                data = sources.read_coordinator_turn(project, t['session_file'], t['session_id'], b['native_turn_id'],
+                    t['source_selection']['scan_max_bytes'], anchors=anchors)
+                rebuilt = flow.selected_review(reviewed['recipe'], recipe_raw, reviewed['recipe_file'],
+                    config, config_raw, b, input_pins[t['binding_file']], m, data, initial)
+                if rebuilt != reviewed: raise ValueError('selected_review_changed')
+                recheck_selected()
+            else:
+                data = sources.read(project, t['session_file'], t['session_id'])
             opened[(str(data['path']), data['meta']['id'])] = data
             current = _inspect_parsed_turn(data, b)
+            if v2:
+                descriptor = current['source_selection']
+                metadata_sha256 = flow.sha(flow.canonical(descriptor['metadata']))
+                if metadata_sha256 != flow.sha(flow.canonical(reviewed['source_selection']['metadata'])):
+                    raise ValueError('selected_review_changed')
+                current['source_selection'] = dict({k:v for k,v in descriptor.items() if k != 'metadata'},
+                    selected_metadata_sha256=metadata_sha256,
+                    review_sha256=approved_review_sha256,
+                    review_reference=dict(path=str(rp), sha256=flow.sha(rr)),
+                    initial_observation_reference=dict(path=str(initial_path),
+                        sha256=flow.sha(input_pins[str(initial_path)])),
+                    initial_observation_sha256=reviewed['initial_observation_sha256'])
             current['binding_source'] = pin['bindings'][i]
             if data['sha256'] != current['source']['sha256']:
                 raise ValueError('source_changed_between_inspections')
             interval = current['turn_usage'].get('interval')
             current['recovery_contexts'] = [c for c in data['contexts'] if interval and interval['start_line'] < c['line'] < interval['end_line']]
             if current['turn_usage']['status'] != 'measured': raise ValueError('coordinator_source_unavailable')
-            dest = private_file(directory / (m['id'] + '.turn.' + str(i) + '.json'), project)
-            saved = stable_record(dest, current, project)
+            saved = stable_record(dest, current, project, compact=v2)
             selected_turns[i] = (dest, m['coordinator_id'], t['task_title'], saved['turn_usage']['measurement_key'])
         selected.extend(selected_turns[i] for i in sorted(selected_turns))
         for i, (w, op) in enumerate(zip(m['worker_sources'], operations)):
@@ -299,6 +387,7 @@ def collect(manifest_file, directory, cli):
             save(journal_path, journal, project)
         # The clone stages all imports, including overlap validation. Only deltas cross to live.
         with tempfile.TemporaryDirectory(prefix='stage-', dir=directory) as tmp:
+            if v2: recheck_selected()
             clone_path = Path(tmp) / 'trace.sqlite3'
             live = Store(config['trace_db'], readonly=True)
             target = sqlite3.connect(clone_path)
@@ -329,6 +418,7 @@ def collect(manifest_file, directory, cli):
                 return sqlite3.SQLITE_OK
             def recheck_inputs():
                 sources.check()
+                if v2: recheck_selected()
                 if selected_mode:
                     for name, content in input_pins.items():
                         if Path(name).read_bytes() != content: raise ValueError('collection_input_changed')
@@ -345,7 +435,10 @@ def collect(manifest_file, directory, cli):
                 live.db.set_authorizer(None)
                 live.close()
         return dict(status='collected', manifest_id=m['id'], measurement_keys=[s[3] for s in selected],
-                    stop_delivery_inferred=False, full_usage_complete=False, **gaps)
+                    stop_delivery_inferred=False, full_usage_complete=False,
+                    **(dict(replay=len(events) == 0, current_source_observation=data['full_observation'],
+                        imported_source_observation_is_historical=True,
+                        historical_record_reference=dict(path=str(dest), sha256=evidence[str(dest)])) if v2 else {}), **gaps)
 
 
 def gap_observation(m, pin, opened, selected, directory, project):

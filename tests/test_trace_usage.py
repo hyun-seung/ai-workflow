@@ -95,7 +95,8 @@ class TraceUsageTests(unittest.TestCase):
                    lambda u: u['final']['values'].update(input_tokens=101, total_tokens=121),
                    lambda u: u['increments'].append(copy.deepcopy(u['increments'][0])),
                    lambda u: u['increments'][0]['values'].update(cached_input_tokens=71),
-                   lambda u: u.update(measurement_key='made-up'), lambda u: u.update(role='arbitrary')]
+                   lambda u: u.update(measurement_key='made-up'), lambda u: u.update(role='arbitrary'),
+                   lambda u: u.update(dispatch_id=''), lambda u: u.update(dispatch_id=7)]
         for mutate in patches:
             bad = copy.deepcopy(self.record); mutate(bad['dispatch_usage'])
             with self.subTest(bad=bad), self.assertRaises(ValueError): import_usage(self.store, self.write(bad, 'invalid.json'))
@@ -241,6 +242,71 @@ class TraceUsageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'reconciliation'):
             self.store.import_bundle(dict(schema_version=1,requests=[],actors=[ambiguous],events=[]))
         self.assertEqual(self.data(),before)
+
+
+class NullDispatchTests(unittest.TestCase):
+    def setUp(self):
+        from test_collect_request_usage import CollectionTests
+        self.fixture = CollectionTests(); self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        other = load_bundle(FIXTURES / 'sample.json')
+        other['requests'][0]['id'] = 'other-request'
+        other['actors'] = [dict(other['actors'][0], id='other-coordinator', request_id='other-request')]
+        other['events'] = []
+        self.fixture.store.import_bundle(other)
+
+    def record(self, index=0, *, other=False, session='session_example'):
+        from native_turn_record import inspect_turn
+        rows = copy.deepcopy(self.fixture.rows); rows[0]['payload']['id'] = session
+        path = self.fixture.inputs / ('source-' + session + '.jsonl')
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        binding = json.loads((self.fixture.inputs / ('binding' + str(index) + '.json')).read_text())
+        if other: binding.update(request_id='other-request', actor_id='other-coordinator')
+        return inspect_turn(self.fixture.project, path, session, binding)
+
+    def observe(self, record):
+        path = self.fixture.inputs / 'observation.json'; path.write_text(json.dumps(record))
+        return import_usage(self.fixture.store, path)
+
+    def test_distinct_sessions_null_dispatch_different_owners_allowed(self):
+        self.observe(self.record())
+        before = self.fixture.store.request('sample-request')
+        self.observe(self.record(other=True, session='other_session'))
+        self.assertEqual(self.fixture.store.request('sample-request'), before)
+        self.assertEqual(len(self.fixture.store.request('other-request')['collections']), 1)
+
+    def test_same_session_nonoverlap_null_dispatch_different_owners_allowed(self):
+        self.observe(self.record())
+        self.observe(self.record(1, other=True))
+        self.assertEqual(len(self.fixture.store.request('other-request')['collections']), 1)
+
+    def test_same_physical_overlap_different_owners_rejected_atomically(self):
+        self.observe(self.record())
+        before = {request: self.fixture.store.request(request) for request in ['sample-request', 'other-request']}
+        overlap = self.record(other=True)
+        overlap['turn_usage']['interval']['native_turn_id'] = 'overlapping-turn'
+        overlap['turn_usage']['measurement_key'] = 'codex.session:session_example:turn:overlapping-turn'
+        with self.assertRaisesRegex(ValueError, 'overlap|owner mismatch'):
+            self.observe(overlap)
+        self.assertEqual({request: self.fixture.store.request(request) for request in before}, before)
+
+    def test_legacy_null_actor_distinct_session_accepted(self):
+        for order in ['legacy_first', 'native_first']:
+            with self.subTest(order=order):
+                db = Store(self.fixture.root / order / 'trace.sqlite3')
+                try:
+                    db.import_bundle(load_bundle(FIXTURES / 'sample.json'))
+                    actor = dict(load_bundle(FIXTURES / 'sample.json')['actors'][0], id='legacy-coordinator')
+                    actor['usage'] = self.record(session='legacy_session')['turn_usage']
+                    actor['usage'].update(actor_id=actor['id'], scope='dispatch')
+                    addition = dict(schema_version=1, requests=[], actors=[actor], events=[])
+                    path = self.fixture.inputs / 'legacy-peer.json'; path.write_text(json.dumps(self.record()))
+                    if order == 'legacy_first': db.import_bundle(addition); import_usage(db, path)
+                    else: import_usage(db, path); db.import_bundle(addition)
+                    data = db.request('sample-request')
+                    self.assertEqual(next(a['usage'] for a in data['actors'] if a['id'] == actor['id']), actor['usage'])
+                    self.assertEqual(len(data['collections']), 1)
+                finally: db.close()
 
 
 if __name__ == '__main__': unittest.main()

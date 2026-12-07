@@ -470,7 +470,7 @@ class CollectionTests(unittest.TestCase):
             config_sha256=hashlib.sha256((self.inputs/"config.json").read_bytes()).hexdigest(),
             registration_sha256=digest(self.ledger["operations"]["operation"])))
         generated=self.root/"generated.json"
-        child=subprocess.run([sys.executable,draft.__file__,"--worker","--input",str(recipe),"--output",str(generated)],capture_output=True,text=True)
+        child=subprocess.run([sys.executable,draft.__file__,"--worker","--input",str(recipe),"--output",str(generated)],capture_output=True,text=True,timeout=30)
         self.assertEqual(child.returncode,0,child.stdout)
         self.assertEqual(json.loads(generated.read_bytes()),json.loads((self.inputs/"later.json").read_bytes()))
         self.manifest["worker_sources"][1]["selection_file"]=str(generated)
@@ -481,11 +481,11 @@ class CollectionTests(unittest.TestCase):
         fake.write_text('#!'+sys.executable+'\nimport json\nprint('+repr(json.dumps(self.native.return_value))+')\n')
         fake.chmod(0o700)
         args=[sys.executable,str(Path(collector.__file__)), '--manifest',str(self.inputs/'manifest.json'),'--directory',str(self.out),'--orca-cli',str(fake)]
-        result=subprocess.run(args,capture_output=True,text=True)
+        result=subprocess.run(args,capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(len(json.loads(result.stdout)['measurement_keys']),3)
         fake.write_text('#!'+sys.executable+'\nprint("RAW_NATIVE_SENTINEL")\n');fake.chmod(0o700)
-        bad=subprocess.run(args,capture_output=True,text=True)
+        bad=subprocess.run(args,capture_output=True,text=True,timeout=30)
         self.assertEqual(bad.returncode,2);self.assertNotIn('RAW_NATIVE_SENTINEL',bad.stdout+bad.stderr)
 
     def test_append_gaps_are_current_separate_immutable_records(self):

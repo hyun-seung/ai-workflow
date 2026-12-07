@@ -41,6 +41,121 @@ def usage(inputs=100, outputs=20, **changes):
     return event('event_msg', {'type': 'token_count', 'info': {'total_token_usage': values}})
 
 
+class SelectedReaderTests(unittest.TestCase):
+    def setUp(self):
+        import test_collect_request_usage
+        self.f = test_collect_request_usage.CollectionTests()
+        self.f.setUp(); self.addCleanup(self.f.doCleanups)
+        self.source = self.f.inputs/'source.jsonl'
+
+    def read(self, **kwargs):
+        return nr._SelectedSource().read_coordinator_turn(self.f.project,self.source,'session_example','turn_0',
+                                                         kwargs.pop('maximum',1073741824), **kwargs)
+
+    def binding(self, data):
+        return dict(schema_version=2, request_id='sample-request', actor_id='sample-coordinator', task_id='one',
+            role='coordinator', native_turn_id='turn_0', scope='single_work',
+            messages=[dict(line=u['line'],sha256=u['content_sha256']) for u in data['user_lines']])
+
+    def test_large_source_default_refusal_and_selected_oracle(self):
+        from native_turn_record import collect_turn
+        small = nr.read_session(self.f.project,self.source,'session_example')
+        small['user_lines'] = small['user_lines'][:1]
+        oracle = collect_turn(small,self.binding(small))
+        prefix = (json.dumps(self.f.rows[0])+'\n').encode()
+        padding = (json.dumps(event('response_item',dict(role='assistant',content='x'*1048576)))+'\n').encode()
+        tail = ''.join(json.dumps(r)+'\n' for r in self.f.rows[1:]).encode()
+        with self.source.open('wb') as stream:
+            stream.write(prefix)
+            for _ in range(129): stream.write(padding)
+            stream.write(tail)
+        with self.assertRaisesRegex(ValueError,'session_file_limit'):
+            nr.read_session(self.f.project,self.source,'session_example')
+        data = self.read(); measured = collect_turn(data,self.binding(data))
+        self.assertEqual(measured['measurements'],oracle['measurements'])
+        self.assertEqual(measured['interval']['start_line'],oracle['interval']['start_line']+129)
+        interval = data['source_selection']['interval']
+        self.assertEqual(interval['start_byte'],len(prefix)+129*len(padding))
+        self.assertEqual(interval['sha256'],hashlib.sha256(tail[:interval['bytes']]).hexdigest())
+        self.assertEqual(data['lines'],140)
+        self.assertLess(len(json.dumps(data['source_selection'])),20000)
+
+    def test_reader_limits_partial_suffix_and_boundary_consistency(self):
+        import copy
+        from native_turn_record import collect_turn
+        original = copy.deepcopy(self.f.rows)
+        for suffix in ([event('event_msg',dict(type='token_count',info=None))],
+                       [__import__('test_dispatch_usage').boundary('task_started','turn_0')],
+                       [__import__('test_dispatch_usage').boundary('turn_aborted','turn_0')]):
+            self.f.rows = original[:6]+suffix+original[6:]; self.f.write_source()
+            try:
+                data = self.read()
+                self.assertNotEqual(collect_turn(data,self.binding(data))['status'],'measured')
+            except ValueError: pass
+        self.f.rows = original; self.f.write_source()
+        for name, limit in [('SELECTED_MAX_LINES',2),('SELECTED_MAX_INTERVAL',1),('SELECTED_MAX_METADATA',1),('MAX_LINE_BYTES',16)]:
+            with self.subTest(name=name), patch.object(nr,name,limit):
+                with self.assertRaises(ValueError): self.read()
+        with self.source.open('ab') as stream: stream.write(b'{"private":')
+        with self.assertRaises(ValueError): self.read()
+        self.f.write_source()
+        with self.source.open('ab') as stream: stream.write(b'{"type":"x","payload":{"x":'+b'['*65+b'0'+b']'*65+b'}}\n')
+        with self.assertRaises(ValueError): self.read()
+
+    def test_source_read_only_modes_links_writable_and_owner(self):
+        import os
+        self.f.inputs.chmod(0o755); self.source.chmod(0o644)
+        self.read()
+        for p in (self.f.inputs,self.source):
+            mode=p.stat().st_mode
+            p.chmod(mode|0o020)
+            with self.assertRaises(ValueError): self.read()
+            p.chmod(mode)
+        alias=self.source.with_suffix('.link');os.link(self.source,alias)
+        with self.assertRaises(ValueError): self.read()
+        alias.unlink(); raw=self.source.read_bytes();self.source.unlink();self.source.symlink_to(self.f.inputs/'binding0.json')
+        with self.assertRaises(ValueError): self.read()
+        self.source.unlink();self.source.write_bytes(raw)
+        with patch('draft_coordinator_binding.os.getuid',return_value=os.getuid()+1):
+            with self.assertRaises(ValueError): self.read()
+
+    def test_one_scan_cache_and_mutation_during_read(self):
+        reader=nr._SelectedSource(); original=nr._read_session_snapshot
+        with patch.object(nr,'_read_session_snapshot',wraps=original) as scan:
+            reader.read_coordinator_turn(self.f.project,self.source,'session_example','turn_0',1073741824)
+            reader.read_coordinator_turn(self.f.project,self.source,'session_example','turn_0',1073741824)
+            self.assertEqual(scan.call_count,1)
+            with self.assertRaises(ValueError):reader.read_coordinator_turn(self.f.project,self.source,'session_example','turn_1',1073741824)
+            self.assertEqual(scan.call_count,1)
+        depth=nr.bounded_json_depth; changed=False
+        def mutate(raw):
+            nonlocal changed
+            depth(raw)
+            if not changed:
+                changed=True
+                with self.source.open('ab') as stream:stream.write(b'\n')
+        with patch.object(nr,'bounded_json_depth',side_effect=mutate):
+            with self.assertRaises(ValueError):self.read()
+
+    def test_metadata_row_counter_context_and_scan_caps(self):
+        import copy
+        original=copy.deepcopy(self.f.rows)
+        for name, rows in [('contexts', [context()]*8192),
+                           ('counters', [__import__('test_dispatch_usage').count((100,20,70,5),(0,0,0,0))]*8192),
+                           ('rows', [context()]*8191+[__import__('test_dispatch_usage').count()]*8191),
+                           ('messages', [original[3]]*1000)]:
+            with self.subTest(name=name):
+                self.f.rows=copy.deepcopy(original);self.f.rows[4:4]=rows;self.f.write_source()
+                with self.assertRaisesRegex(ValueError,'selected_source_limit'):self.read()
+        self.f.rows=original;self.f.write_source()
+        original_fstat=nr.os.fstat
+        def oversize(fd):
+            info=original_fstat(fd)
+            return __import__('types').SimpleNamespace(st_mode=info.st_mode,st_size=1073741825)
+        with patch.object(nr.os,'fstat',side_effect=oversize):
+            with self.assertRaisesRegex(ValueError,'selected_source_limit'):self.read()
+
+
 class NativeRecordTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
