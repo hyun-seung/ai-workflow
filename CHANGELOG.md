@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Connected office-author guidance to explicitly selected private feedback profiles, separating observations, candidate categories and confirmed preferences. Distinguish shared writing standards, document-specific choices and file defects; compare feedback within its document/version scope and preserve essential explanations while removing duplication. This is guidance, without automatic export, background collection or new model invocation.
+
 ## 0.9.1 — shared-read closeout compatibility; no tagged release
 
 - Allow explicit ordinary-required `shared-read-v1` stage closeout through the existing helper, revalidating canonical bounded access declarations before mutations and historical replay. Technical shared-read remains unsupported; native defaults and checked result/Stop/ownership gates remain.
