@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.3 — project reference checks and isolated verification guidance; no tagged release
+
+- Compare user-selected reference code explicitly, clarify DTO/internal-model placement and follow project-owned error catalog boundaries. Check configuration prerequisites, execution modes and error-specific side effects while preserving contracts.
+- Account for shared build outputs and test resources during parallel verification; distinguish skipped integration checks, source comparisons and actual baseline execution. Guidance only; no new automatic gates.
+
 ## 0.11.2 — backend type flow and scoped cleanup guidance; no tagged release
 
 - Clarify visible workflow dispatch, justified type-specific classes, shared parsing and boundary-only conversions. Preserve trusted input provenance, failure behavior, ordered metadata, transactions and cleanup when simplifying parameters or repeated checks.
