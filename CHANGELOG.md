@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.3 — backend quality guidance; no tagged release
+
+- Add a shared backend implementation and code-quality review guide, referenced by the backend and verifier roles. Preserve project-specific style and transaction contracts, use stack guidance selectively, and assess requirement compliance and maintainability in the existing review. This is guidance, without new agents, external skill installation or automatic CI gates.
+
 ## 0.9.2 — closeout timing provenance; no tagged release
 
 - Add response-only timing provenance and current-call elapsed seconds to explicit stage closeout. Historical replay retains original helper/phase durations; report-only recovery remains a current measurement. Existing journals, lifecycle gates and no-option settle output are preserved. This clarifies measurements and does not establish time or token savings.
