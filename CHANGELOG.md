@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.0 — scoped code-quality skills; no tagged release
+
+- Connect pinned Clean Code writing/review/refactoring and reference-only architecture guidance to backend, architect and verifier roles. Preserve concrete classes unless a current substitution or external dependency boundary warrants an interface; do not generate interfaces at every layer.
+- Keep project security, error ordering, transaction and file-layout contracts above upstream heuristics. Select relevant references and impact-based checks within existing work; installation and reads are separate from actual-code validation, without new agents or automatic gates.
+
 ## 0.10.0 — pinned Spring backend skill; no tagged release
 
 - Add a pinned Spring Boot skill seed and task-specific selection/read/use/evidence guidance for backend development and existing verifier review. Preserve project naming, layers, transaction and API contracts over upstream defaults; no new worker/model, global installation or runtime gate is introduced.

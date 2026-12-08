@@ -176,6 +176,50 @@
       ],
       "reviewed_at": "2026-12-08",
       "review": "Pinned Spring Boot 4.x pilot. Project policy overrides upstream package/entity/DTO/event/HTTP/transaction/tool defaults; container/configuration trial on installed Java21 Boot4.2; JPA/DB/HTTP not certified."
+    },
+    {
+      "id": "clean-code",
+      "repo": "patbaumgartner/clean-code-skill",
+      "path": "skills/clean-code",
+      "ref": "5ea0da5ccf8b671c88c9a8e25e830dcf5449a447",
+      "roles": [
+        "architect",
+        "backend",
+        "verifier"
+      ],
+      "tags": [
+        "code-quality",
+        "refactoring"
+      ],
+      "mode": "skill",
+      "license": "MIT",
+      "license_paths": [
+        "LICENSE",
+        "NOTICE.md"
+      ],
+      "reviewed_at": "2026-12-08",
+      "review": "Source-reviewed pilot for scoped writing/review/refactoring. runtime/backend-quality.md overrides blanket abstractions, cause retention, Git assumptions and repeated full suites; product quality not certified."
+    },
+    {
+      "id": "architecture-patterns",
+      "repo": "wshobson/agents",
+      "path": "plugins/backend-development/skills/architecture-patterns",
+      "ref": "e66c24f24d475dff3d34cc3042038b4003ced44e",
+      "roles": [
+        "architect",
+        "backend",
+        "verifier"
+      ],
+      "tags": [
+        "architecture"
+      ],
+      "mode": "reference-only",
+      "license": "MIT",
+      "license_paths": [
+        "LICENSE"
+      ],
+      "reviewed_at": "2026-12-08",
+      "review": "Source-reviewed pilot; responsibility/dependency/test boundaries only. No interface at every boundary, framework-free rewrite, DDD/ports/adapters/events or extra tools by default; project contracts and runtime/backend-quality.md win."
     }
   ],
   "discovery_sources": [
@@ -186,7 +230,9 @@
     "https://github.com/pbakaus/impeccable",
     "https://github.com/obra/superpowers",
     "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
-    "https://github.com/sivaprasadreddy/sivalabs-agent-skills"
+    "https://github.com/sivaprasadreddy/sivalabs-agent-skills",
+    "https://github.com/patbaumgartner/clean-code-skill",
+    "https://github.com/wshobson/agents"
   ],
   "deferred": [
     {

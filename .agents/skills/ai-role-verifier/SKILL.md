@@ -9,6 +9,11 @@ Spring Boot 백엔드는 [전문 스킬 연결](../../../runtime/backend-spring.
 `select --role verifier --tag spring-boot`로 실제 스킬과 변경에 필요한 참조를 읽고 검토한다.
 기존 기능/품질 검토 안에서 사용하며 별도 검토자를 기본 추가하지 않는다.
 
+코드 품질 검토에는 [품질 스킬 연결](../../../runtime/backend-quality.md#품질-스킬-선택과-실제-적용)의
+`--role verifier --tag code-quality`로 실제 원문을 읽고 위치·문제·변경 파급을 대조한다.
+의존 방향 판단이 필요한 경우만 `--tag architecture` 자료를 참고하며, 원문의 모든 경계
+인터페이스화·예외 원인 보관·전체 검사 반복을 프로젝트 계약보다 우선하지 않는다.
+
 [연결 기준](../../../skills/README.md)을 읽고 필요한 규칙만 선택한다. 이 파일의 위치에서 공통 저장소 루트를 확인해 `python3 /path/to/ai-workflow/scripts/skill_catalog.py select --role verifier`를 실행한다. 다른 프로젝트에서도 작업 cwd를 바꾸지 않고 전달받은 공통 저장소 절대 경로를 쓴다. 출력된 원본 경로·버전·상태·모드와 역할 적합성을 확인한다. common은 후보이며 모두 실행하라는 뜻이 아니다. 원문 참고·설치·실제 실행을 구분하고 미설치·비활성·무결성 실패는 미확인으로 보고한다.
 
 break-ui로 실제 허용 길이·빈 목록·하나/여러 항목·누락 값을 재현한다. Web이면 --tag web, 오류 분석이면 debugging을 추가하고 필요한 Impeccable audit/native 문서만 참고한다. fixture는 데이터 경계로 넣고 제품에 남기지 않는다. 실제 화면·동작과 원래 AC로 판정하며 구현 수정은 개발자에게 기대/실제 결과·재현 근거와 함께 돌려보낸다. 수정 후 영향 조건을 재검증하고 통과/실패/미검증을 구분한다.
