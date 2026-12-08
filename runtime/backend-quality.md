@@ -66,8 +66,9 @@ Lombok·생성자 가시성·테이블 기반 엔티티 명명 등은 해당 프
 2026-12-08 원문 검토에서 [Superpowers 작업 검토](https://github.com/obra/superpowers/blob/main/skills/subagent-driven-development/task-reviewer-prompt.md)의
 요구 충족/품질 구분, [SivaLabs Spring 지침](https://github.com/sivaprasadreddy/sivalabs-agent-skills/blob/main/skills/spring-boot/SKILL.md)의
 스택별 참조 분리, [architecture-patterns](https://github.com/wshobson/agents/blob/main/plugins/backend-development/skills/architecture-patterns/SKILL.md)의
-책임·의존 경계 관점을 선별해 통합했다. 전체 스킬 설치·실행이나 호환성/품질 효과 검증을 뜻하지
-않는다. 외부의 자동 위임·모델 선택·전체 구조 재설계·고정 도구/커버리지 정책은 가져오지 않는다.
+책임·의존 경계 관점을 선별해 통합했다. 이 방법 참고와 [고정 Spring 전문 스킬의 실제 선택·사용](backend-spring.md)은
+구분한다. 지침만으로 설치·호환성/품질 효과 검증이 되지는 않는다. 외부의 자동 위임·모델 선택·
+전체 구조 재설계·고정 도구/커버리지 정책은 가져오지 않는다.
 원본 스킬의 실제 도입·승격은 [유지관리 절차](skill-maintenance.md)의 고정 버전·라이선스·대표
 과제 검증을 별도로 따른다. 정적 분석·포맷·아키텍처 검사 도구는 프로젝트에 맞게 선택하며
 이 지침만으로 설치하거나 CI·기존 코드를 일괄 변경하지 않는다.

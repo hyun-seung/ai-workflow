@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.0 — pinned Spring backend skill; no tagged release
+
+- Add a pinned Spring Boot skill seed and task-specific selection/read/use/evidence guidance for backend development and existing verifier review. Preserve project naming, layers, transaction and API contracts over upstream defaults; no new worker/model, global installation or runtime gate is introduced.
+- A local pilot reproduced manual dependency/configuration bypass and passed five real-container checks on Java 21 / Spring Boot 4.2. JPA/database/HTTP coverage, complete product adoption and time/token savings remain separate.
+
 ## 0.9.3 — backend quality guidance; no tagged release
 
 - Add a shared backend implementation and code-quality review guide, referenced by the backend and verifier roles. Preserve project-specific style and transaction contracts, use stack guidance selectively, and assess requirement compliance and maintainability in the existing review. This is guidance, without new agents, external skill installation or automatic CI gates.

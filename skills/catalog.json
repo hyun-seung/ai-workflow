@@ -155,6 +155,27 @@
       ],
       "reviewed_at": "2026-11-14",
       "review": "source-reviewed; pilot only; runtime/skill-maintenance.md and role adapter apply"
+    },
+    {
+      "id": "spring-boot",
+      "repo": "sivaprasadreddy/sivalabs-agent-skills",
+      "path": "skills/spring-boot",
+      "ref": "e590576810bec72b20ed3d252eac43bfcd602551",
+      "roles": [
+        "backend",
+        "verifier"
+      ],
+      "tags": [
+        "java",
+        "spring-boot"
+      ],
+      "mode": "skill",
+      "license": "MIT",
+      "license_paths": [
+        "LICENSE"
+      ],
+      "reviewed_at": "2026-12-08",
+      "review": "Pinned Spring Boot 4.x pilot. Project policy overrides upstream package/entity/DTO/event/HTTP/transaction/tool defaults; container/configuration trial on installed Java21 Boot4.2; JPA/DB/HTTP not certified."
     }
   ],
   "discovery_sources": [
@@ -164,7 +185,8 @@
     "https://github.com/emilkowalski/skills",
     "https://github.com/pbakaus/impeccable",
     "https://github.com/obra/superpowers",
-    "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill"
+    "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+    "https://github.com/sivaprasadreddy/sivalabs-agent-skills"
   ],
   "deferred": [
     {
