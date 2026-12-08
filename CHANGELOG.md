@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.4 — multi-database transaction review guidance; no tagged release
+
+- Check database-specific persistence and transaction bindings when moving composition into services. Distinguish local transaction behavior from cross-database atomicity or snapshot guarantees; no new transaction mechanism or automatic gate is added.
+
 ## 0.11.3 — project reference checks and isolated verification guidance; no tagged release
 
 - Compare user-selected reference code explicitly, clarify DTO/internal-model placement and follow project-owned error catalog boundaries. Check configuration prerequisites, execution modes and error-specific side effects while preserving contracts.
