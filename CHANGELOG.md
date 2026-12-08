@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.9.2 — closeout timing provenance; no tagged release
+
+- Add response-only timing provenance and current-call elapsed seconds to explicit stage closeout. Historical replay retains original helper/phase durations; report-only recovery remains a current measurement. Existing journals, lifecycle gates and no-option settle output are preserved. This clarifies measurements and does not establish time or token savings.
+- The implementation's closed coordinator turn was explicitly measured and imported with duplicate-free replay and prior DB rows preserved. Regression checks cover fresh/pending calls, saved replay and report-only recovery. Phase timings and selected-turn tokens remain separate; no matched before/after savings are claimed.
+
 - Clarified the evidence required before collecting separate approval-review usage; approval IDs and execution settings are not token measurements. Keep unsupported historical gaps unmeasured and distinguish them from actionable follow-up work.
 
 - Connected office-author guidance to explicitly selected private feedback profiles, separating observations, candidate categories and confirmed preferences. Distinguish shared writing standards, document-specific choices and file defects; compare feedback within its document/version scope and preserve essential explanations while removing duplication. This is guidance, without automatic export, background collection or new model invocation.

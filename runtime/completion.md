@@ -80,6 +80,12 @@ links는 controller/entry_report/journal/adopted_receipt다. collection은 selec
 scope=selected_saved_stops, full_usage_complete=false다. summary는 4096 bytes 이하다.
 timing은 기존 phase 기록과 transport 포함 helper 처리 시간이며 provider/reconnect/approval/
 전체 업무 시간과 절감량은 unmeasured다. 상세 settle timing은 journal의 settlement_ref를 따른다.
+응답의 `timing.record_scope`는 `helper_seconds`·`phases`가 이번 호출의 기록이면
+`current_call`, 완료된 summary를 재사용하면 `saved_call`이다. `current_call_seconds`는
+이번 호출 진입부터 응답 준비까지의 monotonic 경과 초이며 최종 직렬화·전송은 포함하지 않는다.
+이 두 필드는 응답에만 추가하고 기존 journal/저장 summary는 바꾸지 않는다. 이전 summary에도
+같은 표시를 제공한다. report-only 재개는 `replay=true`·historical이어도 이번에 보고서를
+만들었으므로 `current_call`이다. `replay`만으로 시간의 출처를 판단하지 않는다.
 새 CLI 오류는 private argv/path를 출력하지 않는 고정 JSON이다. 종료 코드는 기록된 stage
 pass만 0, pending/nonpass는 1, 오류는 2다. 합성 검증과 실제 native 채택·Stop/usage/DB·
 정책 복원 확인은 별개다.

@@ -239,6 +239,15 @@ def closeout(config, operation_id, key, directory, cli, release_settled=False, *
     from development_entry import Entry
     from development_result import proof
     started = time.monotonic()
+
+    def response(summary, *, saved_timing=False):
+        result = copy.deepcopy(summary)
+        # Persisted timing stays immutable; only this response measures the call.
+        result['timing'].update(record_scope='saved_call' if saved_timing else 'current_call',
+                                current_call_seconds=time.monotonic()-started)
+        closeout_size(result, 4096)
+        return result
+
     closeout_size(closeout_input)
     inp = copy.deepcopy(closeout_input)
     dw.exact(inp, 'version binding controller entry stage_id mode source stop_keys receipt result_report')
@@ -411,7 +420,8 @@ def closeout(config, operation_id, key, directory, cli, release_settled=False, *
         if done is not None and state['phase'] == 'reported':
             if state['summary'] is None: raise ValueError('closeout_invalid_journal')
             closeout_size(state['summary'],4096)
-            return dict(state['summary'], status='historical', replay=True, fresh_observation=False)
+            return response(dict(state['summary'], status='historical', replay=True, fresh_observation=False),
+                            saved_timing=True)
         if len(state['attempts']) >= 100: raise ValueError('closeout_attempt_limit')
         attempt = dict(started_at=now(), phases=preflight['phases'])
         state['attempts'].append(attempt)
@@ -438,12 +448,12 @@ def closeout(config, operation_id, key, directory, cli, release_settled=False, *
                                         expected_incarnation=frozen['incarnation'])
             if settlement['status'] != 'exited':
                 checkpoint('prepared')
-                return dict(version=1, input_digest=digest(inp), operation_id=operation_id, stage_id=stage['id'],
+                return response(dict(version=1, input_digest=digest(inp), operation_id=operation_id, stage_id=stage['id'],
                             status='pending', settlement_status=settlement['status'], result_outcome=None,
                             controller_phase=s['phase'], workflow_complete=False, replay=settlement['replay'],
                             fresh_observation=settlement['fresh_observation'], links=links,
                             collection=dict(selected_count=len(rows), scope='selected_saved_stops', full_usage_complete=False),
-                            timing=dict(helper_seconds=time.monotonic()-started, basis='transport_included', unmeasured=['provider','reconnect','approval','whole_task','savings']))
+                            timing=dict(helper_seconds=time.monotonic()-started, basis='transport_included', unmeasured=['provider','reconnect','approval','whole_task','savings'])))
             saved = read_json(path.with_name(operation_id + '.settle.json'))
             after = any(p['name'] == 'confirm_exact_exit' for p in saved['completed']['attempt']['phases'])
             snap = read_json(path.with_name(operation_id + ('.after.json' if after else '.before.json')))
@@ -481,7 +491,7 @@ def closeout(config, operation_id, key, directory, cli, release_settled=False, *
                                    unmeasured=['provider','reconnect','approval','whole_task','savings']))
         closeout_size(summary, 4096)
         state['summary'] = summary; checkpoint('reported')
-        return dict(summary, status='historical', fresh_observation=False) if done is not None else summary
+        return response(dict(summary, status='historical', fresh_observation=False) if done is not None else summary)
 
 
 def main(argv=None):

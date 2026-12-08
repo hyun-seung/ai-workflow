@@ -546,6 +546,48 @@ class CloseoutTests(unittest.TestCase):
             replay=self.close();self.assertTrue(replay['replay']);self.assertEqual(replay['status'],'historical')
         native.assert_not_called()
 
+    def test_timing_distinguishes_current_call_from_saved_replay_without_writes(self):
+        with patch.object(sw, 'orca', return_value=self.snap()):
+            first = self.close()
+        self.assertEqual(first['timing']['record_scope'], 'current_call')
+        self.assertGreaterEqual(first['timing']['current_call_seconds'], first['timing']['helper_seconds'])
+        saved = {p: p.read_bytes() for p in self.output.glob('*.json')}
+        controls = self.c.path.read_bytes(), self.e.path.read_bytes(), self.data()
+        with patch.object(sw, 'orca') as native:
+            replay = self.close()
+        native.assert_not_called()
+        self.assertEqual(replay['timing']['record_scope'], 'saved_call')
+        self.assertGreaterEqual(replay['timing']['current_call_seconds'], 0)
+        for key in ('helper_seconds', 'phases', 'basis', 'unmeasured'):
+            self.assertEqual(replay['timing'][key], first['timing'][key])
+        self.assertEqual(saved, {p: p.read_bytes() for p in saved})
+        self.assertEqual(controls, (self.c.path.read_bytes(), self.e.path.read_bytes(), self.data()))
+        journal = json.loads((self.output/'example.closeout.json').read_text())
+        # Existing persisted summaries remain usable without response-only timing fields.
+        self.assertNotIn('record_scope', journal['summary']['timing'])
+        self.assertNotIn('current_call_seconds', journal['summary']['timing'])
+
+    def test_report_only_resume_measures_current_call_despite_historical_status(self):
+        with patch.object(sw, 'orca', return_value=self.snap()), patch.object(
+                self.e.__class__, 'report', side_effect=ValueError('synthetic_report_failure')):
+            with self.assertRaisesRegex(ValueError, 'synthetic_report_failure'):
+                self.close()
+        with patch.object(sw, 'orca') as native:
+            resumed = self.close()
+        native.assert_not_called()
+        self.assertTrue(resumed['replay'])
+        self.assertEqual(resumed['status'], 'historical')
+        self.assertEqual(resumed['timing']['record_scope'], 'current_call')
+        self.assertIn('entry_report', [p['name'] for p in resumed['timing']['phases']])
+        self.assertGreaterEqual(resumed['timing']['current_call_seconds'], resumed['timing']['helper_seconds'])
+
+    def test_pending_closeout_timing_is_current_call(self):
+        with patch.object(sw, 'orca', return_value=self.official_snap(live=True)):
+            result = self.close()
+        self.assertEqual(result['status'], 'pending')
+        self.assertEqual(result['timing']['record_scope'], 'current_call')
+        self.assertGreaterEqual(result['timing']['current_call_seconds'], result['timing']['helper_seconds'])
+
     def test_new_cli_private_errors_actual_children_reaped(self):
         for flag in ('--closeout-input','--closeout-input=PRIVATE_SENTINEL','--closeout-in','--closeout-inputPRIVATE_SENTINEL'):
             result=subprocess.run([sys.executable,sw.__file__,flag,'PRIVATE_SENTINEL'],capture_output=True,text=True,timeout=10)
