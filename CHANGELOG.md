@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.1 — backend boundary and verification guidance; no tagged release
+
+- Clarify authentication, request validation, policy-dependent business checks, typed response conversion and feature-owned error catalogs within the existing backend role. Preserve public serialization contracts, approved defaults and project-specific choices.
+- Bind verification claims to the tested source when concurrent edits occur, and check retired-feature remnants in packaged outputs. These are authoring/review instructions, without new runtime or CI gates; no product-specific policy is promoted to a universal rule.
+
 ## 0.11.0 — scoped code-quality skills; no tagged release
 
 - Connect pinned Clean Code writing/review/refactoring and reference-only architecture guidance to backend, architect and verifier roles. Preserve concrete classes unless a current substitution or external dependency boundary warrants an interface; do not generate interfaces at every layer.
