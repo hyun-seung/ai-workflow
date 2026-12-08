@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.2 — backend type flow and scoped cleanup guidance; no tagged release
+
+- Clarify visible workflow dispatch, justified type-specific classes, shared parsing and boundary-only conversions. Preserve trusted input provenance, failure behavior, ordered metadata, transactions and cleanup when simplifying parameters or repeated checks.
+- Require explicit coverage accounting for user-requested whole-codebase cleanup. These are instructions for existing implementation and review, without new automatic gates or universal branch-style rules.
+
 ## 0.11.1 — backend boundary and verification guidance; no tagged release
 
 - Clarify authentication, request validation, policy-dependent business checks, typed response conversion and feature-owned error catalogs within the existing backend role. Preserve public serialization contracts, approved defaults and project-specific choices.
