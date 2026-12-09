@@ -105,6 +105,10 @@ replay는 최초 증거·DB origin·입력 해시·기존 행을 덮어쓰지 �
 
 새 모드의 고정 사유는 `selected_source_limit`, `selected_source_changed`, `selected_review_changed`, `selected_owner_changed`, `selected_source_invalid`, `selected_source_unavailable`과 기존 고정 검증 사유다. CLI는 비공개 입력·예외 원문을 출력하지 않는다. 준비의 부적격/미측정은 exit1, 잘못된 입력/승인/IO/충돌은 exit2다. synthetic >128MiB 선택·v1 기본 거부, append/replay, 5000 context 압축 수입과 변조/rollback 검사를 사용한다. 최종 독립 코드 검토, 실제 순수 closed root 턴 선택·DB 사본 수입/replay/기존 행·Stop/exit/사용량·원래 정책 복원은 부모의 별도 마감이다. 전체 사용량, 성능·토큰 절감은 미확인이다.
 
+선택한 턴이 닫혔어도 같은 세션의 다른 턴이 원본을 갱신하면 읽기 중 안정성 검사에서
+`selected_source_changed`로 거부한다. 이는 JSON 형식 오류(`selected_source_invalid`)와 구분한다.
+원본이 안정된 뒤 같은 명시 입력을 다시 확인하며, 복사·권한 변경·일부 구간만 읽기로 우회하지 않는다.
+
 ## Explicit response-record accounting
 
 For schema2 closed coordinator-turn recipes only, add

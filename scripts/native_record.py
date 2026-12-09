@@ -569,6 +569,8 @@ class _SelectedSource:
             except ValueError as error:
                 reason = str(error)
                 if reason.startswith('selected_'): raise
+                if reason == 'session_changed_during_read':
+                    raise ValueError('selected_source_changed') from None
                 raise ValueError('selected_source_limit' if reason == 'session_file_limit' else 'selected_source_invalid') from None
             self.key, self.data = key, data
             self.guards[str(data['path'])] = identity

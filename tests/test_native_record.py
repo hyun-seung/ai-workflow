@@ -97,7 +97,7 @@ class SelectedReaderTests(unittest.TestCase):
             with self.subTest(name=name), patch.object(nr,name,limit):
                 with self.assertRaises(ValueError): self.read()
         with self.source.open('ab') as stream: stream.write(b'{"private":')
-        with self.assertRaises(ValueError): self.read()
+        with self.assertRaisesRegex(ValueError,'^selected_source_invalid$'): self.read()
         self.f.write_source()
         with self.source.open('ab') as stream: stream.write(b'{"type":"x","payload":{"x":'+b'['*65+b'0'+b']'*65+b'}}\n')
         with self.assertRaises(ValueError): self.read()
@@ -135,7 +135,7 @@ class SelectedReaderTests(unittest.TestCase):
                 changed=True
                 with self.source.open('ab') as stream:stream.write(b'\n')
         with patch.object(nr,'bounded_json_depth',side_effect=mutate):
-            with self.assertRaises(ValueError):self.read()
+            with self.assertRaisesRegex(ValueError,'^selected_source_changed$'):self.read()
 
     def test_metadata_row_counter_context_and_scan_caps(self):
         import copy

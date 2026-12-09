@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.5 — selected-source mutation diagnostic; no tagged release
+
+- Report a session mutation during selected coordinator-source reading as `selected_source_changed`, preserving malformed-source and limit diagnostics. Existing refusal and collection safety checks remain unchanged.
+
 ## 0.11.4 — multi-database transaction review guidance; no tagged release
 
 - Check database-specific persistence and transaction bindings when moving composition into services. Distinguish local transaction behavior from cross-database atomicity or snapshot guarantees; no new transaction mechanism or automatic gate is added.
