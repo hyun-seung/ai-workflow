@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.6 — backend naming, query and runtime-setting guidance; no tagged release
+
+- Clarify action-oriented method names, setting units and downstream binding, injected time and safe immutable metadata reuse within the existing backend quality guide.
+- Require evidence for query optimization and distinguish illustrative SQL, generated-code/build checks and IDE observations. Preserve project-specific structure, names and output contracts; no automatic gates are added.
+
 ## 0.11.5 — selected-source mutation diagnostic; no tagged release
 
 - Report a session mutation during selected coordinator-source reading as `selected_source_changed`, preserving malformed-source and limit diagnostics. Existing refusal and collection safety checks remain unchanged.
