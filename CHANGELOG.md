@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.7 — backend recovery, race and integration review guidance; no tagged release
+
+- Extend existing checks to alternate execution paths, validation-to-delete races, cache failure scope, severity-aware logging and library activation side effects. Preserve project-owned recovery, locking, cache and deployment contracts.
+- Clarify commit/publication order, end-to-end observation data checks and representative performance comparisons, including rejected alternatives. Guidance only; no new runtime behavior or automatic gates.
+
 ## 0.11.6 — backend naming, query and runtime-setting guidance; no tagged release
 
 - Clarify action-oriented method names, setting units and downstream binding, injected time and safe immutable metadata reuse within the existing backend quality guide.
