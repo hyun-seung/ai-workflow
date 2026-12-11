@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.8 — backend reference cases and pre-submission reading; no tagged release
+
+- Ground readability checks in scoped before/after correction cases, distinguishing candidate code, user acceptance and later source changes. Keep private code and project-specific choices outside the shared guide.
+- Connect developer cleanup and existing reviewer comparison to visible workflow steps, meaningful names and responsibility placement. No new agent, runtime gate or automatic quality score is added; reduced rework remains unverified.
+- Proceed with project rules when no reference case is available, link cleanup claims to changed locations and checks, and distinguish recurring feedback from new requirements before updating project criteria.
+
 ## 0.11.7 — backend recovery, race and integration review guidance; no tagged release
 
 - Extend existing checks to alternate execution paths, validation-to-delete races, cache failure scope, severity-aware logging and library activation side effects. Preserve project-owned recovery, locking, cache and deployment contracts.
