@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.13.2 — response model compatibility and work measurement; no tagged release
+
+- Accept and retain the optional model label in explicit response-record accounting while keeping legacy payloads and strict counter/identity checks. Document partial open-turn observations separately from closed-turn collection and whole-request savings.
+
 ## 0.13.1 — isolate CI native discovery; no tagged release
 
 - Make fixture CLI discovery independent of a locally installed Orca. The CI-only executable fails on invocation, preserving mock boundaries without installing an app or skipping tests.

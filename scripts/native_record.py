@@ -378,8 +378,10 @@ class ResponseSequence:
 
     def accept(self, p, boundary, *, predecessor=False):
         keys = (*TOKENS, 'cache_write_input_tokens')
-        if not isinstance(p, dict) or set(p) != {'thread_id', 'session_id', 'turn_id', 'root_turn_id',
-                'response_id', 'usage', 'turn_token_usage', 'thread_token_usage'}:
+        required = {'thread_id', 'session_id', 'turn_id', 'root_turn_id',
+                    'response_id', 'usage', 'turn_token_usage', 'thread_token_usage'}
+        if (not isinstance(p, dict) or not required <= set(p) <= required | {'model'} or
+                'model' in p and (not isinstance(p['model'], str) or label(p['model']) != p['model'])):
             raise ValueError('selected_response_invalid')
         for k in ('thread_id', 'session_id', 'turn_id', 'root_turn_id', 'response_id'):
             identifier(p.get(k))

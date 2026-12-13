@@ -120,6 +120,11 @@ notifications. Other values and worker/followup usage are unsupported.
 The selected family reads top-level `token_usage_record` events only. It validates
 session/thread, root/turn and unique response IDs, all six counters (including cache
 write), and reconciles every response with both turn and thread cumulative values.
+An optional `model` label is retained exactly when present. It must be a nonempty
+ASCII model label of at most 200 characters, starting with an alphanumeric character
+and otherwise using `A-Za-z0-9_./:+-`;
+null, malformed labels and all other extra fields are refused. Legacy records without
+the field remain unchanged; the label alone does not authorize pricing or prove a launch profile.
 The complete scanned series must start at a reconciled zero; it never derives an
 unknown initial counter by subtraction. Selected later turns retain the preceding
 record and native boundary witnesses. Missing counters, identity mismatches, duplicates,

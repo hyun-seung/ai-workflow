@@ -436,6 +436,43 @@ class ResponseRecordFlowTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '^' + expected + '$'):
                     read()
 
+    def test_optional_response_model_survives_import_and_replay(self):
+        import trace_usage
+        self.selected()
+        for row in self.f.rows:
+            if row['type'] == 'token_usage_record': row['payload']['model'] = 'example-model'
+        self.f.write_source(); self.directory = self.f.root/'with-model'
+        result, code = flow.prepare(str(self.recipe), str(self.directory))
+        self.assertEqual(code, 0, result)
+        usage = json.loads((self.directory/'review.json').read_bytes())['turn_usage']
+        self.assertEqual([r['payload']['model'] for r in usage['response_records']], ['example-model'])
+        trace_usage.validate_usage(usage)
+        before = self.f.data(); self.collect(result['approve_sha256']); after = self.f.data()
+        self.assertEqual(before['actors'], after['actors'])
+        self.assertTrue(all(event in after['events'] for event in before['events']))
+        self.collect(result['approve_sha256'])
+        self.assertEqual(after, self.f.data())
+
+    def test_malformed_model_and_extra_fields_refused_by_source_and_import(self):
+        import copy
+        import native_record
+        import trace_usage
+        from trace_store import Store
+        self.selected(); original = copy.deepcopy(self.f.rows)
+        usage = json.loads((self.directory/'review.json').read_bytes())['turn_usage']
+        before = self.f.data()
+        for key, value in [('model', value) for value in (None, True, 7, '', 'bad model', 'x'*201)] + [('unexpected', 'example-model')]:
+            with self.subTest(key=key, value=value):
+                self.f.rows = copy.deepcopy(original); self.f.rows[4]['payload'][key] = value; self.f.write_source()
+                with self.assertRaisesRegex(ValueError, 'selected_response_invalid'):
+                    native_record._SelectedSource().read_coordinator_turn(self.f.project, self.f.inputs/'source.jsonl',
+                        'session_example', 'turn_0', 1073741824, accounting_source='token_usage_record')
+                changed = copy.deepcopy(usage); changed['response_records'][0]['payload'][key] = value
+                record = self.f.inputs/'invalid-model.json'; record.write_text(json.dumps({'turn_usage': changed}))
+                with self.assertRaisesRegex(ValueError, 'selected_response_invalid'):
+                    trace_usage.import_usage(Store(self.f.db), record)
+                self.assertEqual(before, self.f.data())
+
     def test_compaction_explicit_api_cli_append_replay(self):
         digest = self.selected()
         review = json.loads((self.directory/"review.json").read_bytes())
