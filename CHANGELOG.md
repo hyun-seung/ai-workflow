@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.12.1 — shared artifact-quality feedback across roles; no tagged release
+
+- Consolidate reference selection, acceptance and recurring-feedback handling in the shared change-quality guide; retain backend-specific reading checks and remove duplicated general guidance.
+- Connect role-specific comparisons for design, frontend, office and technical documents, coordination and verification without new agents, reports or runtime gates. Actual office-file validation and reduced rework remain future observations.
+
 ## 0.12.0 — observation consistency checks and smaller artifact output; no tagged release
 
 - Add an opt-in `work_brief behavior` check for missing criteria/evidence and conflicting verdict, independence or usage declarations. It does not authenticate references or certify actual agent behavior, and never changes historical observations.
