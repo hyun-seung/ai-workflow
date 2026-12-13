@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.13.1 — isolate CI native discovery; no tagged release
+
+- Make fixture CLI discovery independent of a locally installed Orca. The CI-only executable fails on invocation, preserving mock boundaries without installing an app or skipping tests.
+
 ## 0.13.0 — startup diagnostics and repository checks; no tagged release
 
 - Add optional startup diagnostics that distinguish the tool checkout's version and managed adapter support from unverified conversation adoption, role reading, consent and usage. Default startup output and its single connection probe remain unchanged.

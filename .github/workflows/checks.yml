@@ -13,6 +13,8 @@ jobs:
   python-and-docs:
     runs-on: macos-15
     timeout-minutes: 20
+    env:
+      ORCA_CLI_COMMAND: ${{ runner.temp }}/forbidden-native-cli
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +28,10 @@ jobs:
           python-version: '3.14'
       - name: Install fixed documentation parser
         run: python3 -m pip install -r requirements-docs.txt
+      - name: Isolate native CLI discovery
+        run: |
+          printf '%s\n' '#!/usr/bin/env python3' 'raise SystemExit("Unmocked native CLI invocation is forbidden in repository CI")' > "$ORCA_CLI_COMMAND"
+          chmod 700 "$ORCA_CLI_COMMAND"
       - name: Check configuration and local release file
         run: |
           python3 scripts/workflow.py check --project .

@@ -24,6 +24,8 @@ CI는 추가로 Git 추적 Markdown을 기존 `document_change.lint`에 전달�
 실제 앱 접속·worker 실행·모델 호출·사용자 DB·Stop hook은 CI 대상이 아니다.
 private 설정이나 보고서를 업로드하지 않으며 Actions 권한은 contents read로 제한한다.
 기존 테스트가 사용하는 임시 파일·합성 영수증과 fake CLI는 실제 앱 검증과 구분한다.
+CI의 Orca 실행 파일 발견은 임시 stub으로 고정한다. 이 파일은 실제 호출되면 실패하므로
+설치된 Orca에 의존하지 않으며, mock을 빠뜨린 native 호출도 성공으로 처리하지 않는다.
 현재 runner는 Python/문서 macOS 15·Python 3.14, Node Ubuntu 24.04·Node 22로 지정했으며
 다른 OS·버전의 지원을 뜻하지 않는다. 로컬과 runner 버전이 다르면 결과를 구분한다.
 
