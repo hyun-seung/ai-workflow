@@ -186,7 +186,30 @@ def probe_environment(environment, source, environ, project, timeout):
             "session_identity_confirmed": False, "command": cli}
 
 
-def startup(project, explicit=None, config_path=None, timeout=8, *, environ=None):
+def startup_diagnostics(environment):
+    """Keep implementation support separate from this conversation's adoption."""
+    from workflow_version import local_version
+
+    return {
+        "checkout": local_version(root=ROOT),
+        "conversation_applied_version": "unverified",
+        "role_instructions_read": "unverified",
+        "controller_adapter": "orca_managed" if environment == "orca" else "unavailable",
+        "request_consent_and_native_readiness": "unverified",
+        "usage_collection": "unverified",
+        "other_checkouts_updated": "unverified",
+        "next_checks": [
+            "reuse_existing_refresh_record_or_check_new_task",
+            "read_only_selected_role_instructions",
+            "verify_project_scope_consent_and_native_support_before_dispatch",
+            "verify_stop_import_and_replay_before_claiming_usage_coverage",
+        ],
+        "guide": str(ROOT / "runtime" / "support-status.md"),
+    }
+
+
+def startup(project, explicit=None, config_path=None, timeout=8, *, environ=None,
+            include_diagnostics=False):
     if not math.isfinite(timeout) or timeout <= 0:
         raise StartupError("Probe timeout must be finite and positive")
     environ = os.environ if environ is None else environ
@@ -198,12 +221,15 @@ def startup(project, explicit=None, config_path=None, timeout=8, *, environ=None
     for path in [guide, *common]:
         if not path.is_file():
             raise StartupError("Required common/environment guide missing")
-    return {"status": "guide_selected", "environment": environment, "selection_source": source,
+    result = {"status": "guide_selected", "environment": environment, "selection_source": source,
             "connection": connection, "common_guides": [str(path) for path in common],
             "environment_guide": str(guide), **{k: v for k, v in loaded.items() if k != "environment"},
             "scope": "Guide selection and status checks only; no agent launch, task dispatch or model call",
             "capabilities": "Native lifecycle/model/permission support must be checked using the selected guide",
             "project_scope_confirmed": False}
+    if include_diagnostics:
+        result["diagnostics"] = startup_diagnostics(environment)
+    return result
 
 
 def main(argv=None):
@@ -212,9 +238,12 @@ def main(argv=None):
     parser.add_argument("--environment", choices=ENVIRONMENTS)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--probe-timeout", type=float, default=8)
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="Add local checkout and support limits; does not verify adoption or usage")
     args = parser.parse_args(argv)
     try:
-        result = startup(args.project, args.environment, args.config, args.probe_timeout)
+        result = startup(args.project, args.environment, args.config, args.probe_timeout,
+                         include_diagnostics=args.diagnostics)
     except (OSError, ValueError, TypeError) as exc:
         print(f"startup: {exc}", file=sys.stderr)
         return 2

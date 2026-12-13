@@ -1,0 +1,80 @@
+name: Repository checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-and-docs:
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install fixed documentation parser
+        run: python3 -m pip install -r requirements-docs.txt
+      - name: Check configuration and local release file
+        run: |
+          python3 scripts/workflow.py check --project .
+          python3 scripts/workflow_version.py --root .
+      - name: Python fixture regressions
+        env:
+          PYTHONPATH: scripts:tests
+          TEST_SHARD: ${{ matrix.shard }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import unittest
+
+          modules = sorted(p.stem for p in Path('tests').glob('test_*.py'))
+          selected = modules[int(os.environ['TEST_SHARD'])::4]
+          suite = unittest.defaultTestLoader.loadTestsFromNames(selected)
+          print(f"Modules: {len(selected)}/{len(modules)}", flush=True)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(not result.wasSuccessful())
+          PY
+      - name: Check tracked Markdown and whitespace
+        if: matrix.shard == 0
+        env:
+          PYTHONPATH: scripts
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          from document_change import lint
+
+          names = subprocess.check_output(['git', 'ls-files', '-z', '*.md']).decode().split('\0')
+          changes = {name: Path(name).read_text(encoding='utf-8') for name in names if name}
+          result = lint(Path.cwd(), changes)
+          for error in result['errors']:
+              print(error)
+          print(f"Markdown: {len(changes)} files; {len(result['skipped'])} unsupported links/constructs skipped")
+          raise SystemExit(bool(result['errors']))
+          PY
+          git show --format= --check HEAD
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Frontend and observation fixtures
+        run: node --test tests/test_trace_frontend.cjs tests/test_paseo_observation.cjs

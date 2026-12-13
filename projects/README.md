@@ -2,6 +2,9 @@
 
 처음 연결하는 사용자는 [처음 시작하기](../GETTING_STARTED.md), 설정을 맡은 AI는 [프로젝트 전체 연결 절차](../runtime/project-onboarding.md)를 따른다. 판단·역할·실행·검증·기록의 기능별 연결 상태와 실제 검증 상태를 구분한다.
 
+현재 구현 범위와 적용 오류를 확인할 때는 [지원 상태·진단](../runtime/support-status.md)을 사용한다.
+공통 checkout 버전, 그 대화의 적용 관측, 역할 읽기, native 지원과 사용량 수집 성공은 각각 확인한다.
+
 개발 기본 흐름을 사용할 프로젝트에서는 사용자가 한 번 수용한 `.ai-development-policy.json`과 [진행 컨트롤러](../runtime/development-workflow.md)를 연결한다. 현재 AI가 의미 판단과 native 실행을 맡고, 도구가 개발·독립 검토·수정 단계와 증거 연결을 검사한다. 정책 파일을 사용자 동의나 native 권한의 증명으로 간주하지 않는다.
 
 배정 방식·한도는 [하네스의 결정 주체 설정](../runtime/harness.md#배정-방식과-한도의-결정-주체)으로 고른다. 공통 기본값은 조율자이며 프로젝트의 `.ai-workflow-harness.json`에서 사용자 결정으로 바꿀 수 있다. 실제 [승인 범위와 기존 선택](../runtime/development-workflow.md#지속-승인과-요청별-한도)은 별도로 확인하고 재사용한다. 개인의 선택 기록은 로컬에 보관하며 새 복제본에 다른 사용자의 위임 승인을 배포하지 않는다.

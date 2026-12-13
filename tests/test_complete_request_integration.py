@@ -181,7 +181,9 @@ class IntegratedBatchTests(unittest.TestCase):
             alias = aliases/('alias-'+str(index)); os.link(source, alias)
             try:
                 with self.subTest(source=source):
-                    self.assert_artifact_rejected_before_writes(alias, 'artifact_shared_inode')
+                    # The DB safety check runs before artifact admission.
+                    code = 'diagnostic_file_invalid' if source == self.db else 'artifact_shared_inode'
+                    self.assert_artifact_rejected_before_writes(alias, code)
             finally: alias.unlink()
 
     def test_artifact_inode_alias_created_after_preflight_still_blocks_cleanup(self):

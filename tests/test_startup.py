@@ -199,5 +199,53 @@ class StartupTests(unittest.TestCase):
         self.assertIn("missing or ambiguous", err.getvalue())
 
 
+    def test_diagnostics_preserve_selection_without_extra_probe(self):
+        with patch.dict('os.environ', {'ORCA_AGENT_SESSION_ID': 'session'}, clear=True), \
+                patch.object(startup.shutil, 'which', return_value='/fake/cli'), \
+                patch.object(startup.subprocess, 'run', return_value=response(orca_status())) as run:
+            result = startup.startup(self.project, include_diagnostics=True)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(result['status'], 'guide_selected')
+        self.assertFalse(result['project_scope_confirmed'])
+        d = result['diagnostics']
+        self.assertEqual(d['controller_adapter'], 'orca_managed')
+        self.assertEqual(d['checkout']['release']['status'], 'readable')
+        self.assertEqual(d['conversation_applied_version'], 'unverified')
+        self.assertEqual(d['role_instructions_read'], 'unverified')
+        self.assertEqual(d['request_consent_and_native_readiness'], 'unverified')
+        self.assertEqual(d['usage_collection'], 'unverified')
+        self.assertEqual(d['other_checkouts_updated'], 'unverified')
+        self.assertEqual(d['checkout']['remote_latest'], 'unverified')
+
+    def test_paseo_connection_does_not_enable_controller_or_verify_usage(self):
+        with patch.dict('os.environ', {'PASEO_AGENT_ID': 'p'}, clear=True), \
+                patch.object(startup.shutil, 'which', return_value='/fake/paseo'), \
+                patch.object(startup.subprocess, 'run', return_value=response({'connectedDaemon': 'reachable', 'serverId': 'test'})):
+            result = startup.startup(self.project, include_diagnostics=True)
+        self.assertEqual(result['diagnostics']['controller_adapter'], 'unavailable')
+        self.assertEqual(result['diagnostics']['usage_collection'], 'unverified')
+        self.assertFalse(result['connection']['session_identity_confirmed'])
+
+    def test_missing_release_and_legacy_output(self):
+        with patch.object(startup, 'ROOT', self.project):
+            self.assertEqual(startup.startup_diagnostics('orca')['checkout']['release']['status'], 'missing')
+        result, _ = self.run_start({'ORCA_AGENT_SESSION_ID': 'session'}, response(orca_status()))
+        self.assertNotIn('diagnostics', result)
+
+    def test_actual_cli_diagnostics_uses_fake_status_only(self):
+        import os
+        cli = self.project / 'fake-orca'
+        cli.write_text('#!' + sys.executable + '\nimport json\nprint(' + repr(json.dumps(orca_status())) + ')\n')
+        cli.chmod(0o700)
+        env = dict(os.environ, ORCA_CLI_COMMAND=str(cli), ORCA_AGENT_SESSION_ID='session')
+        run = subprocess.run([sys.executable, startup.__file__, '--project', str(self.project),
+                              '--environment', 'orca', '--diagnostics'], env=env,
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = json.loads(run.stdout)
+        self.assertEqual(result['diagnostics']['controller_adapter'], 'orca_managed')
+        self.assertEqual(result['diagnostics']['usage_collection'], 'unverified')
+
+
 if __name__ == "__main__":
     unittest.main()

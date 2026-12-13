@@ -45,7 +45,8 @@ def describe(cfg, operation, source):
         sid = saved['session']['id']; identifier(sid)
         require(u['session_id'] == sid)
         session = private(saved['source']['path'])
-        hook.verify_saved_measurement(cfg, dict(transcript_path=str(session), session_id=sid), operation, saved)
+        hook.verify_saved_measurement(cfg, dict(transcript_path=str(session), session_id=sid,
+                                               turn_id=u['interval']['native_turn_id']), operation, saved)
         require(p.read_bytes() == raw)
         return dict(record_file=str(p), record_sha256=hashlib.sha256(raw).hexdigest(),
                     session_file=str(session), session_id=sid, measurement_key=u['measurement_key'])

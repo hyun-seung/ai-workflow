@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.13.0 — startup diagnostics and repository checks; no tagged release
+
+- Add optional startup diagnostics that distinguish the tool checkout's version and managed adapter support from unverified conversation adoption, role reading, consent and usage. Default startup output and its single connection probe remain unchanged.
+- Consolidate current support limits and correct outdated architecture descriptions. Add parallel Python/document and Node fixture CI jobs; local checks and remote CI outcomes remain separate evidence.
+- Restore the explicit saved-source validator's native turn argument. Retain source-turn mismatch refusals and align stale fixtures with explicit modes, early refusal, descriptor reads and the existing fourteen-dispatch policy cap.
+
 ## 0.12.1 — shared artifact-quality feedback across roles; no tagged release
 
 - Consolidate reference selection, acceptance and recurring-feedback handling in the shared change-quality guide; retain backend-specific reading checks and remove duplicated general guidance.

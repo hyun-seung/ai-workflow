@@ -14,7 +14,7 @@ class ReplanTests(unittest.TestCase):
         self.ledger=dg.Ledger(root/'private',self.project,'coordinator_test')
         self.before={'version':1,'coordinator':'coordinator_test',
           'requests':{'request_test':{'max_active_workers':1,'max_dispatches_per_request':8}},
-          'operations':{f'op_{i}':{'request_id':'request_test','state':'released','outcome':'succeeded','task_id':f'task_{i}'} for i in range(6)}}
+          'operations':{f'op_{i}':{'request_id':'request_test','state':'released','outcome':'succeeded','task_id':f'task_{i}','plan':{'writes':[]}} for i in range(6)}}
         self.ledger.write(self.before)
     def replan(self,**kwargs):
         args=dict(request_id='request_test',revision_id='revision_1',expected=8,proposed=9,approval_ref='explicit user continuation; local decision record')
@@ -48,16 +48,17 @@ class ReplanTests(unittest.TestCase):
             self.assertEqual(before,self.ledger.path.read_bytes())
     def test_spent_count_still_stops_at_new_cap(self):
         self.replan();data=self.ledger.read()
-        for i in range(6,9):data['operations'][f'op_{i}']={'request_id':'request_test','state':'released'}
+        for i in range(6,9):data['operations'][f'op_{i}']={'request_id':'request_test','state':'released','plan':{'writes':[]}}
         self.ledger.write(data)
         with self.assertRaisesRegex(dg.LimitReached,'max_dispatches'):
-            self.ledger.reserve('request_test','extra',{},data['requests']['request_test'])
+            self.ledger.reserve('request_test','extra',{'writes':[]},data['requests']['request_test'])
         self.assertEqual(len(self.ledger.read()['operations']),9)
-    def test_policy_boundary_is_nine_not_unbounded(self):
+    def test_policy_boundary_is_fourteen_not_unbounded(self):
         base=dict(version=1,enabled=True,max_dispatches=8,max_fix_rounds=1)
         self.assertEqual(dw.policy(base),base)
-        self.assertEqual(dw.policy(dict(base,max_dispatches=9))['max_dispatches'],9)
-        for value in [10,100,True,1]:
+        for value in (9,10,14):
+            self.assertEqual(dw.policy(dict(base,max_dispatches=value))['max_dispatches'],value)
+        for value in [15,100,True,1]:
             with self.assertRaisesRegex(ValueError,'invalid_policy'):dw.policy(dict(base,max_dispatches=value))
 
 if __name__=='__main__': unittest.main()

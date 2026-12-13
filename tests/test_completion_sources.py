@@ -46,6 +46,20 @@ class SourceFixture(unittest.TestCase):
         return producer.verify(self.cfg, self.f.operation, self.f.m['operations'][0]['expected'], d, 'mock', out)
 
 class ProducerTests(SourceFixture):
+    def test_declared_turn_must_match_actual_source_without_writes(self):
+        original = self.record.read_bytes(); before = self.f.data(); calls = len(self.f.calls)
+        saved = json.loads(original)
+        for turn in ('wrong_turn', None):
+            with self.subTest(turn=turn):
+                changed = copy.deepcopy(saved)
+                changed['dispatch_usage']['interval']['native_turn_id'] = turn
+                self.f.save(self.record, changed)
+                with self.assertRaises(ValueError): self.describe()
+                self.assertEqual(self.f.data(), before)
+                self.assertEqual(len(self.f.calls), calls)
+        self.record.write_bytes(original)
+        self.assertEqual(self.describe()['record_file'], str(self.record))
+
     def test_pure_descriptor_and_fresh_original(self):
         before = self.f.data(); d = self.describe()
         self.assertEqual(set(d), {'record_file','record_sha256','session_file','session_id','measurement_key'})

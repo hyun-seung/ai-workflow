@@ -76,10 +76,10 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(before, self.data())
 
     def test_actual_source_open_reduction(self):
-        original = Path.open
+        original = native_record.os.open
         opened = []
         def counted(path, *args, **kwargs):
-            if path == self.inputs/'source.jsonl': opened.append(path)
+            if Path(path) == self.inputs/'source.jsonl': opened.append(path)
             return original(path, *args, **kwargs)
-        with patch.object(Path, 'open', counted): self.run_collect()
+        with patch.object(native_record.os, 'open', counted): self.run_collect()
         self.assertEqual(len(opened), 1)

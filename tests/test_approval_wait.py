@@ -131,7 +131,9 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.path.parent.stat().st_mode & 0o777, 0o700)
         for output in [self.project / "db", self.root / "public" / "db"]:
-            if output.parent != self.project:output.parent.mkdir(mode=0o755)
+            if output.parent != self.project:
+                output.parent.mkdir(mode=0o755)
+                output.parent.chmod(0o755)
             with self.assertRaises(ValueError):WaitStore(output, self.project)
         link = self.root / "alias";link.symlink_to(self.path.parent)
         with self.assertRaises(ValueError):WaitStore(link / "db", self.project)

@@ -27,6 +27,10 @@ dispatched worker는 작은 수정을 맡아도 공식 결과 전달 의무가 �
     python3 scripts/startup.py --project /path/to/project --environment orca
     python3 scripts/startup.py --project /path/to/project --environment paseo
 
+버전·적용 상태·실행/수집의 미확인을 함께 볼 필요가 있으면 `--diagnostics`를 추가한다.
+[현재 지원·진단](../support-status.md)에 반환 필드와 다음 조치가 있다. 기본 출력은 유지하며
+이 옵션도 추가 worker·모델 호출이나 적용/수집 인증을 수행하지 않는다.
+
 프로젝트 루트의 .ai-workflow-startup.json 또는 --config로 지정한 JSON을 사용한다. [설정 스키마](../../schema/startup.schema.json), [가상 복수 저장소 양식](../../templates/project.startup.json)을 참고한다. 기존 .ai-workflow.json과 별개이며 새 환경 필드를 기존 Codex 실행 설정에 끼워 넣지 않는다.
 
 ## 확인 수준
