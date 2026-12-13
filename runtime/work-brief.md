@@ -116,11 +116,32 @@ guard plan의 dispatch_brief는 manifest SHA256, caller context/spec 경로, tas
 
 입력당 최대 4 MiB, 중첩 container 최대 32단계, 객체 키를 포함한 JSON token 최대 150,000개다. UTF-8 정규 파일 하나만 지정하며 `manifest --prior`만 두 번째 파일을 허용한다. 최종 경로 요소의 symlink, 비정규 파일, 읽는 동안 확인된 metadata 변경, 중복 키, 비유한 숫자(지수 overflow 포함), 잘못된 JSON/UTF-8와 lone surrogate를 거부한다. 상위 디렉터리 symlink는 해결될 수 있으며 이 도구는 격리된 filesystem sandbox가 아니다. metadata 대조는 immutable snapshot이나 authenticity를 보장하지 않는다.
 
-stdout은 개행을 포함한 UTF-8 최대 8 KiB다. 결과가 넘치면 목록 끝 항목을 생략하고 `output_complete:false`, `omitted_output_items`에 수를 남긴다. 선택 내부의 키·값 생략은 각각 별도 표시한다. `output_complete:true`는 생성된 요약의 출력이 모두 실렸다는 뜻이며 원본 전체 내용·검증 완료를 뜻하지 않는다. 예상된 입력/옵션 오류는 stdout 없이 exit 2, stderr `work_brief: invalid_or_unsupported_input`이다. 경로·입력 값·traceback을 오류에 넣지 않는다. 유효한 선언의 gap은 exit 0과 `status:gaps`로 반환한다. 자동화는 exit 0을 완료로 해석하지 않는다. CLI 옵션 약어는 지원하지 않는다.
+stdout은 개행을 포함한 UTF-8 최대 8 KiB다. 모든 명령의 선택적 `--output-bytes 512..8192`로 더 작은 상한을 지정할 수 있으며 기본 출력은 그대로다. 결과가 넘치면 목록 끝 항목을 생략하고 `output_complete:false`, `omitted_output_items`에 수를 남긴다. 선택 내부의 키·값 생략은 각각 별도 표시한다. `output_complete:true`는 생성된 요약의 출력이 모두 실렸다는 뜻이며 원본 전체 내용·검증 완료를 뜻하지 않는다. 고정 메타데이터도 담을 수 없는 상한은 오류다. 예상된 입력/옵션 오류는 stdout 없이 exit 2, stderr `work_brief: invalid_or_unsupported_input`이다. 경로·입력 값·traceback을 오류에 넣지 않는다. 유효한 선언의 gap은 exit 0과 `status:gaps`로 반환한다. 자동화는 exit 0을 완료로 해석하지 않는다. CLI 옵션 약어는 지원하지 않는다.
 
 표준 라이브러리만 사용한다. 기존 `native_record`의 중복 키/비유한 상수 거부 패턴을 독립된 작은 함수로 사용해 세션 수집기 import를 피한다. `context_input`은 문서 발췌용이고 `lifecycle_io`는 쓰기·수집 연결을 포함하므로 이 도구에 import하지 않는다.
 
-Python 호출은 `scripts`를 import 경로에 둔 뒤 `work_brief.run(command, path, **options)`를 사용한다. 반환값은 CLI와 동일하게 제한된 JSON 문자열이고 예상된 오류는 generic `ValueError`다. `command`는 `inspect / plan / manifest`와 선택 `ui-plan / ui-report`, 옵션은 아래 CLI의 snake_case 이름이다. `inspect`의 반복 pointer만 `pointers=[...]`이며 `plan`과 UI 명령에는 추가 옵션이 없다. 내부 data 함수 대신 이 파일 API를 사용해야 입력 한도가 적용된다. `python3 -B` 또는 호출 환경의 bytecode 비활성화를 사용하면 import cache 생성도 피할 수 있다.
+Python 호출은 `scripts`를 import 경로에 둔 뒤 `work_brief.run(command, path, **options)`를 사용한다. 반환값은 CLI와 동일하게 제한된 JSON 문자열이고 예상된 오류는 generic `ValueError`다. `command`는 `inspect / plan / manifest`, 선택 `ui-plan / ui-report`와 아래 `behavior`다. 공통 선택 인자는 `output_bytes=8192`이며 CLI 옵션의 snake_case 이름을 쓴다. `inspect`의 반복 pointer만 `pointers=[...]`이다. 내부 data 함수 대신 이 파일 API를 사용해야 입력 한도가 적용된다. `python3 -B` 또는 호출 환경의 bytecode 비활성화를 사용하면 import cache 생성도 피할 수 있다.
+
+## 행동 관측 자료 점검
+
+`python3 -B scripts/work_brief.py behavior /private/example/observation.json --output-bytes 2048`은
+[기존 행동 관측 양식](../templates/workflow-behavior-observation.json)을
+[공개 사례](../examples/workflow-behavior-cases.json)와 대조한다. 관측 JSON 외에 이 사례 파일만
+읽으며, 근거 참조의 파일·URL이나 세션 원본을 따라가거나 모델·worker를 실행하지 않는다.
+입력·출력의 개인정보 경계와 선택적 사용은 [평가 가이드](behavior-evaluation.md)를 따른다.
+
+`checks.criterion`은 해당 사례의 must/must_not/critical_failures 문장과 정확히 대응하며,
+must_not의 pass는 금지 행동을 하지 않았다는 선언이다. 중복·알 수 없는 기준/근거 ID는
+오류다. 필수 기준 누락, 미확인·해시 없는 근거, native 실행 참조/관측 binding 누락과
+판정·critical flag·자체/독립 표기·미측정 사용량의 충돌을 표시한다. 원문 reason·근거 경로는
+출력에 복사하지 않는다. 이전 자유 표현 관측은 원본을 보존한 별도 기록에서 명시적으로
+대응시켜야 하며 자동 변환·과거 판정 수정은 하지 않는다.
+
+반환 `status`는 inconsistent/incomplete/ready_for_review다. 마지막 값도 **자료가 검토 가능한
+형태라는 뜻**이며 실제 행동 통과가 아니다. `behavior_verified:false`와
+`references_authenticated:false`는 항상 유지한다. 유효한 자료의 누락·상충도 exit 0이므로
+종료 코드만으로 수용하지 않는다. 파일에 실제 실행 내용이 존재하는지와 의미·독립성·출처는
+담당자가 확인한다. 작은 일상 작업마다 새 관측 파일·추가 평가자를 요구하지 않는다.
 
 ## inspect
 

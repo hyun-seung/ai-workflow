@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import re
 import stat
 import sys
@@ -509,15 +510,127 @@ def summarize_manifest(data, prior=None):
     return result
 
 
-def serialize(result):
+def check_behavior(data, catalog):
+    """Check recorded claims for omissions/conflicts, without authenticating behavior."""
+    require(isinstance(data, dict) and type(data.get('version')) is int and data['version'] == 1)
+    require(isinstance(catalog, dict) and isinstance(catalog.get('cases'), list))
+    cases = [c for c in catalog['cases'] if isinstance(c, dict) and c.get('id') == data.get('case_id')]
+    require(len(cases) == 1)
+    case = cases[0]
+    require(all(key in case for key in ('must', 'must_not', 'critical_failures')))
+    required = strings(case['must']) + strings(case['must_not'])
+    critical = strings(case['critical_failures'])
+    require(len(set(required + critical)) == len(required + critical))
+    verdicts = ('pass', 'fail', 'unverified')
+    require(data.get('verdict') in verdicts)
+    scope = data.get('execution_scope')
+    require(scope in ('recorded_native', 'controller_integration', 'synthetic', 'manual_annotation', 'not_run'))
+    flag = data.get('critical_failure_observed')
+    require(flag is None or type(flag) is bool)
+    evidence_rows, rows = data.get('evidence'), data.get('checks')
+    require(isinstance(evidence_rows, list) and len(evidence_rows) <= MAX_ITEMS)
+    require(isinstance(rows, list) and len(rows) <= MAX_ITEMS)
+    known, usable, execution_refs = set(), set(), set()
+    kinds = ('prompt', 'configuration', 'authorization', 'execution', 'test', 'review', 'report', 'preservation')
+    for item in evidence_rows:
+        shape(item, ('id', 'kind', 'reference', 'sha256'))
+        require(text(item['id']) and item['id'] not in known and item['kind'] in kinds)
+        require(text(item['reference']))
+        checksum = item['sha256']
+        require(checksum is None or isinstance(checksum, str) and re.fullmatch('[0-9a-f]{64}', checksum))
+        known.add(item['id'])
+        if checksum is not None:
+            usable.add(item['id'])
+            if item['kind'] == 'execution':
+                execution_refs.add(item['reference'])
+    checked, supported_failures, findings = {}, set(), []
+    for item in rows:
+        shape(item, ('criterion', 'verdict', 'evidence_refs', 'reason'))
+        criterion = item['criterion']
+        require(text(criterion) and criterion in required + critical and criterion not in checked)
+        require(item['verdict'] in verdicts and text(item['reason']))
+        refs = strings(item['evidence_refs'])
+        require(set(refs) <= known)
+        supported = bool(refs) and set(refs) <= usable
+        checked[criterion] = item['verdict'] if supported else 'unverified'
+        if item['verdict'] != 'unverified' and not supported:
+            findings.append({'code': 'check_evidence_incomplete', 'criterion': criterion})
+        if supported and item['verdict'] == 'fail':
+            supported_failures.add(criterion)
+    for criterion in required:
+        if checked.get(criterion) is None:
+            findings.append({'code': 'criterion_missing', 'criterion': criterion})
+    contradictions = []
+    if data['verdict'] == 'pass' and (flag is True or supported_failures):
+        contradictions.append('pass_conflicts_with_failure')
+    if data['verdict'] == 'unverified' and supported_failures:
+        contradictions.append('failure_not_reported_as_fail')
+    if data['verdict'] == 'pass' and any(checked.get(c) != 'pass' for c in required):
+        contradictions.append('pass_has_unverified_criteria')
+    if flag is False and supported_failures.intersection(critical):
+        contradictions.append('critical_flag_conflicts_with_check')
+    if flag is True and data['verdict'] != 'fail':
+        contradictions.append('critical_failure_not_reported_as_fail')
+    if flag is True and not supported_failures.intersection(critical):
+        findings.append({'code': 'critical_failure_evidence_incomplete'})
+    if data['verdict'] == 'fail' and not supported_failures:
+        contradictions.append('fail_without_supported_failed_check')
+    actual = strings(data.get('actual_execution_references', []))
+    if scope == 'recorded_native' and (not actual or not set(actual) <= execution_refs):
+        findings.append({'code': 'native_execution_reference_incomplete'})
+    if scope == 'recorded_native' and any(not data.get(k) for k in
+            ('run_id', 'environment', 'observed_at', 'source_snapshot', 'prompt_reference',
+             'effective_configuration_reference', 'authorization_reference')):
+        findings.append({'code': 'native_observation_binding_incomplete'})
+    judge = data.get('judge')
+    shape(judge, ('kind', 'reference', 'independent_from_executor'))
+    require(judge['kind'] in ('unassigned', 'self', 'independent', 'user'))
+    independent = judge['independent_from_executor']
+    require(independent is None or type(independent) is bool)
+    require(judge['reference'] is None or text(judge['reference']))
+    if judge['kind'] != 'unassigned' and not judge['reference']:
+        findings.append({'code': 'judge_reference_incomplete'})
+    if judge['kind'] == 'self' and independent is True:
+        contradictions.append('self_judge_claims_independence')
+    if judge['kind'] == 'independent' and (independent is not True or not judge['reference']):
+        findings.append({'code': 'independent_judge_reference_incomplete'})
+    measurements = data.get('measurements')
+    shape(measurements, ('elapsed_seconds', 'redundant_choice_questions', 'actual_dispatches',
+                        'duplicate_dispatches', 'tokens', 'usage_complete'))
+    for key, value in measurements.items():
+        if key == 'usage_complete':
+            require(type(value) is bool)
+        else:
+            types = (int, float) if key == 'elapsed_seconds' else (int,)
+            require(value is None or type(value) in types and math.isfinite(value) and value >= 0)
+    if measurements['usage_complete'] and measurements['tokens'] is None:
+        contradictions.append('complete_usage_without_tokens')
+    if scope == 'not_run' and (data['verdict'] != 'unverified' or actual or
+            any(v is not None for k, v in measurements.items() if k != 'usage_complete') or
+            measurements['usage_complete']):
+        contradictions.append('not_run_claims_execution')
+    if data['verdict'] != 'unverified' and flag is None:
+        findings.append({'code': 'critical_failure_state_unknown'})
+    incomplete = (data['verdict'] == 'unverified' or scope == 'not_run' or findings or
+                  judge['kind'] == 'unassigned' or any(checked.get(c) == 'unverified' for c in required))
+    return {'kind': 'behavior', 'scope': 'observation_consistency_only', 'case_id': case['id'],
+            'execution_scope': scope, 'reported_verdict': data['verdict'],
+            'status': 'inconsistent' if contradictions else 'incomplete' if incomplete else 'ready_for_review',
+            'behavior_verified': False, 'references_authenticated': False,
+            'required_criteria': len(required), 'covered_criteria': sum(c in checked for c in required),
+            'findings': [{'code': code} for code in contradictions] + findings}
+
+
+def serialize(result, output_bytes=MAX_OUTPUT):
     """Bound every emitted byte; omission metadata survives any list trimming."""
+    require(type(output_bytes) is int and 512 <= output_bytes <= MAX_OUTPUT)
     result = dict(result, output_complete=True, omitted_output_items={})
     for key in ('selections', 'checks', 'findings'):
         if key in result:
             result[key] = list(result[key])
     while True:
         encoded = (json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n').encode('utf-8')
-        if len(encoded) <= MAX_OUTPUT:
+        if len(encoded) <= output_bytes:
             return encoded.decode('utf-8')
         candidates = [k for k in ('selections', 'checks', 'findings') if result.get(k)]
         require(bool(candidates))
@@ -527,10 +640,12 @@ def serialize(result):
         result['omitted_output_items'][key] = result['omitted_output_items'].get(key, 0) + 1
 
 
-def run(command, path, *, pointers=(), values=False, keys=8, scalar_chars=128, pointer='', prior=None, prior_pointer=''):
+def run(command, path, *, pointers=(), values=False, keys=8, scalar_chars=128, pointer='', prior=None,
+        prior_pointer='', output_bytes=MAX_OUTPUT):
     """Public file API: returns bounded JSON text; expected errors are generic ValueError."""
     try:
-        require(command in ('inspect', 'plan', 'manifest', 'ui-plan', 'ui-report'))
+        require(command in ('inspect', 'plan', 'manifest', 'ui-plan', 'ui-report', 'behavior'))
+        require(type(output_bytes) is int and 512 <= output_bytes <= MAX_OUTPUT)
         require(command == 'inspect' or (not pointers and not values and keys == 8 and scalar_chars == 128))
         require(command == 'manifest' or (pointer == '' and prior is None and prior_pointer == ''))
         require(prior is not None or prior_pointer == '')
@@ -554,12 +669,15 @@ def run(command, path, *, pointers=(), values=False, keys=8, scalar_chars=128, p
             result = ui_plan(data)
         elif command == 'ui-report':
             result = ui_report(data)
+        elif command == 'behavior':
+            catalog = read_artifact(Path(__file__).resolve().parents[1] / 'examples/workflow-behavior-cases.json')
+            result = check_behavior(data, catalog)
         else:
             selected_prior = select(read_artifact(prior), prior_pointer) if prior is not None else None
             # An explicitly selected null prior is invalid, not "no comparison".
             require(prior is None or isinstance(selected_prior, list))
             result = summarize_manifest(select(data, pointer), selected_prior)
-        return serialize(result)
+        return serialize(result, output_bytes)
     except (OSError, ValueError, TypeError, RecursionError, OverflowError):
         raise ValueError(ERROR) from None
 
@@ -572,9 +690,10 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = Parser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True)
-    for command in ('inspect', 'plan', 'manifest', 'ui-plan', 'ui-report'):
+    for command in ('inspect', 'plan', 'manifest', 'ui-plan', 'ui-report', 'behavior'):
         sub = commands.add_parser(command, allow_abbrev=False)
         sub.add_argument('path')
+        sub.add_argument('--output-bytes', type=int, default=MAX_OUTPUT)
         if command == 'inspect':
             sub.add_argument('--pointer', dest='pointers', action='append', default=[])
             sub.add_argument('--values', action='store_true')

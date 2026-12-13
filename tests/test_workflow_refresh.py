@@ -252,6 +252,22 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(next_task['read_required'], ['roles/backend.md'])
         self.assertEqual(self.call(task='task-2')['observation'], next_task['observation'])
 
+    def test_new_task_reuses_unchanged_reads_but_still_needs_own_ack(self):
+        self.ack(documents=['roles/backend.md'])
+        original = json.loads((self.state / 'refresh.json').read_text())['tasks']['task-1']
+        current = self.call(task='task-2', documents=['roles/backend.md'])
+        self.assertEqual(current['status'], 'read_required')
+        self.assertEqual(current['read_required'], [])
+        self.assertTrue(all(v == 'unchanged' for v in current['documents'].values()))
+        state = json.loads((self.state / 'refresh.json').read_text())
+        self.assertIsNone(state['tasks']['task-2']['acknowledged'])
+        self.assertEqual(state['tasks']['task-1'], original)
+        self.call('ack', task='task-2', observation=current['observation'])
+        self.assertEqual(self.call(task='task-2')['status'], 'acknowledged')
+        self.write('roles/backend.md', 'changed role')
+        changed = self.call(task='task-3', documents=['roles/backend.md'])
+        self.assertEqual(changed['read_required'], ['roles/backend.md'])
+
     def test_selection_conflict_preserves_history(self):
         self.call(documents=['roles/backend.md'])
         before = (self.state / 'refresh.json').read_bytes()

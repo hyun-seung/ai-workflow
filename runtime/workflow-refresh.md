@@ -17,6 +17,10 @@ python3 /example/ai-workflow/scripts/workflow_refresh.py check --version-aware -
 
 core는 `AGENTS.md`, `projects/README.md`, `runtime/routing-brief.md`, `runtime/global-workflow.md`, 이 가이드다. 나머지는 실제 필요한 역할·스킬 문서만 `--document`로 고른다. 전체 역할을 읽거나 디렉터리를 검색하지 않는다. 응답의 `documents`는 `new/unchanged/changed/deleted/missing/unreadable`이며 `first_use`는 이전 읽기 선언 부재다. 첫 사용·변경된 필수 문서는 실제로 읽고, 누락·읽기 실패는 해결하거나 제한을 보고한다. unchanged는 같은 대화의 이전 읽기 선언에만 근거한다.
 
+새 task도 같은 binding의 이전 ack와 해시가 같으면 `read_required:[]`일 수 있다. 이때
+`status:read_required`는 새 task의 ack 대기이며 전체 본문 재조회 지시가 아니다. 읽은 내용이
+현재 대화에서 유효한지 확인해 재사용하되, 다른 consumer·worker의 읽기로 확대하지 않는다.
+
 실제 읽기 후 같은 인자에 `ack --observation <check의 observation>`을 전달한다. 문서 선택을 생략하면 같은 task의 저장 선택을 사용한다. 변경된 선택은 `selection_conflict`이며 새 작업에서 명시적으로 고른다. `check`만으로 읽음·적용됨을 기록하지 않는다. ack는 정확한 관측 집합/해시에 바인딩되고 그 사이 내용이 바뀌면 `stale_observation`으로 거절한다. 읽을 수 없는 문서는 ack할 수 없다. 같은 ack의 재전송은 현재 내용이 같을 때만 성공한다.
 
 이미 ack한 task의 check는 기준을 고정하고 달라진 내용은 `deferred`, `read_required: []`로 다음 작업에 미룬다. 승인·역할 선택·실행 중 snapshot을 갱신하지 않는다. 새 작업에서 필요한 변경 문서를 읽고 ack한다. 기존 footer에는 실제 `확인만/변경 문서 읽음·선언/동일 작업 재사용·변경 유예/미확인`을 짧게 보고한다. 도구의 선언을 이해·승인·별도 역할 실행 증명으로 표현하지 않는다.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.12.0 — observation consistency checks and smaller artifact output; no tagged release
+
+- Add an opt-in `work_brief behavior` check for missing criteria/evidence and conflicting verdict, independence or usage declarations. It does not authenticate references or certify actual agent behavior, and never changes historical observations.
+- Add a 512–8192 byte output budget to existing brief commands while retaining default output and explicit omission metadata. Clarify reuse of unchanged guidance when a new task awaits acknowledgement but its read-required list is empty. Output reduction is not a token or time savings claim.
+
 ## 0.11.8 — backend reference cases and pre-submission reading; no tagged release
 
 - Ground readability checks in scoped before/after correction cases, distinguishing candidate code, user acceptance and later source changes. Keep private code and project-specific choices outside the shared guide.
