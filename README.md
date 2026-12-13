@@ -1,5 +1,8 @@
 # ai-workflow
 
+[![Repository checks](https://github.com/hyun-seung/ai-workflow/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/hyun-seung/ai-workflow/actions/workflows/checks.yml)
+[![Workflow lint](https://github.com/hyun-seung/ai-workflow/actions/workflows/workflow-lint.yml/badge.svg?branch=main)](https://github.com/hyun-seung/ai-workflow/actions/workflows/workflow-lint.yml)
+
 **AI가 요청을 판단하고, 필요한 역할·실행·검증·기록을 이어가도록 돕는 공통 작업 체계입니다.**
 
 작은 요청은 현재 AI가 바로 처리하고, 복잡한 작업은 목표와 완료 기준을 정리해 진행합니다. 기존 AI 앱과 프로젝트에서 사용합니다.

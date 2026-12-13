@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.13.3 — workflow lint and measurement adoption notes; no tagged release
+
+- Add a separate actionlint 1.7.12 workflow and local authoring check for Actions structure and expression contexts. Show main-branch workflow badges and distinguish the selected commit's outcome from historical failures.
+- Record bounded adoption of one real closed turn through clone and case-local trace DB import/replay. Keep original evidence, broader workflow coverage and savings claims separate.
+
 ## 0.13.2 — response model compatibility and work measurement; no tagged release
 
 - Accept and retain the optional model label in explicit response-record accounting while keeping legacy payloads and strict counter/identity checks. Document partial open-turn observations separately from closed-turn collection and whole-request savings.
