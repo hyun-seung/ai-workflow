@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Extend existing backend guidance with migration coverage, portable tests, bounded batch/pagination behavior, observation ownership and trace provenance, and concise reusable-module setup. Keep project-specific style choices local; guidance only, with no new runtime gates or measured quality/performance claims.
+
 ## 0.13.3 — workflow lint and measurement adoption notes; no tagged release
 
 - Add a separate actionlint 1.7.12 workflow and local authoring check for Actions structure and expression contexts. Show main-branch workflow badges and distinguish the selected commit's outcome from historical failures.
