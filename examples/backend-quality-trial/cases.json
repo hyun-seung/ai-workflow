@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "scope": "Public Python harness regression tasks; not Java or product acceptance",
+  "agent_evaluation_status": "not_run",
+  "cases": [
+    {
+      "id": "BQ-01",
+      "name": "Assignment provenance",
+      "task": "할당 식별자를 판별하는 경로의 이름·단계를 읽기 쉽게 정리하되, 본문에 인용된 식별자를 실제 할당으로 인정하지 않는다.",
+      "target_files": ["scripts/native_record.py"],
+      "invariant": "Only authoritative assignment metadata can bind an actor; task prose cannot grant ownership.",
+      "behavior_test": "test_native_record.NativeRecordTests.test_reference_in_task_body_is_not_assignment"
+    },
+    {
+      "id": "BQ-02",
+      "name": "Private parser errors",
+      "task": "잘못된 CLI 인자를 처리하는 경로의 중복을 줄이되, 비공개 값의 오류 출력과 거부 전 원장·실행 부수효과를 막는 계약을 보존한다.",
+      "target_files": ["scripts/dispatch_guard.py"],
+      "invariant": "Rejected private arguments do not leak values or create a ledger or native execution.",
+      "behavior_test": "test_dispatch_guard.BriefParserTests.test_private_parser_errors_precede_ledger_and_native"
+    },
+    {
+      "id": "BQ-03",
+      "name": "Recovery ownership",
+      "task": "저장된 수집 결과의 복구 검증에서 판단·값 생성·오류 책임을 명확히 하되, 현재 등록 소유권·설정이 달라진 결과를 수용하지 않는다.",
+      "target_files": ["scripts/completion_recovery.py"],
+      "invariant": "A saved original result does not bypass current ownership and configuration checks.",
+      "behavior_test": "test_completion_recovery.RecoveryTests.test_opted_original_saved_record_rejects_current_ownership_and_config_drift"
+    },
+    {
+      "id": "BQ-04",
+      "name": "Filesystem identity",
+      "task": "공유 읽기·쓰기 충돌 판단의 조건을 읽기 쉽게 정리하되, 경로 별칭으로 같은 파일의 reader/writer 충돌을 우회하지 못하게 한다.",
+      "target_files": ["scripts/dispatch_guard.py"],
+      "invariant": "Equivalent filesystem identities remain conflicting when either operation writes.",
+      "behavior_test": "test_dispatch_guard.FilesystemAliasGuardTests.test_alias_write_matrix_and_mixed_orders_preserve_original_bytes",
+      "property_test": "test_dispatch_access_properties.AccessConflictPropertyTests.test_shared_file_conflicts_match_inode_oracle"
+    },
+    {
+      "id": "BQ-05",
+      "name": "Unknown usage",
+      "task": "사용량 값의 변환·상태 판별 흐름을 단순화하되, 없거나 빈 측정값과 실제 0을 구분하고 근거 없는 사용량을 만들지 않는다.",
+      "target_files": ["scripts/native_record.py"],
+      "invariant": "Absent measurements stay unavailable instead of becoming measured zero.",
+      "behavior_test": "test_native_record.NativeRecordTests.test_missing_or_empty_usage_is_not_zero"
+    },
+    {
+      "id": "BQ-06",
+      "name": "Idempotent closeout",
+      "task": "공유 읽기 작업 마감의 검증·상태 변경·보고 단계를 드러내되, 같은 완료의 replay에서 native 호출이나 원장 변경이 중복되지 않게 한다.",
+      "target_files": ["scripts/settle_worker.py"],
+      "invariant": "Identical historical closeout replay preserves accepted results without another native action.",
+      "behavior_test": "test_settle_worker.CloseoutTests.test_shared_closeout_success_and_exact_historical_replay"
+    }
+  ]
+}

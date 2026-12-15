@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Split backend guidance into a shared entry point and task-specific details, retaining existing heading links. Add scoped historical-risk review and optional property-based checks, plus six public Python regression tasks with separate manual quality criteria and a bounded inode-oracle property test. Baseline tests are not agent-quality or savings measurements; no new skill dependency, model judge or runtime gate is added.
 - Extend existing backend guidance with migration coverage, portable tests, bounded batch/pagination behavior, observation ownership and trace provenance, and concise reusable-module setup. Keep project-specific style choices local; guidance only, with no new runtime gates or measured quality/performance claims.
 
 ## 0.13.3 — workflow lint and measurement adoption notes; no tagged release
