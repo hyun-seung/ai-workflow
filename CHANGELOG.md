@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use linked shared instruction files for guidance refresh; send update messages to other conversations only on explicit request. Add a deterministic recovery sequence property test covering replay, restored usage rows and ownership changes without changing collection behavior.
+
+- Record six existing developer conversations' guidance acknowledgements and one scoped Java/Spring Batch contract trial: 19 integration tests with mocked HTTP, an isolated PostgreSQL schema and consumer API fixtures. Reading acknowledgements and local trial results do not establish production adoption, independent review or reduced rework and cost.
+
 - Split backend guidance into a shared entry point and task-specific details, retaining existing heading links. Add scoped historical-risk review and optional property-based checks, plus six public Python regression tasks with separate manual quality criteria and a bounded inode-oracle property test. Baseline tests are not agent-quality or savings measurements; no new skill dependency, model judge or runtime gate is added.
 - Extend existing backend guidance with migration coverage, portable tests, bounded batch/pagination behavior, observation ownership and trace provenance, and concise reusable-module setup. Keep project-specific style choices local; guidance only, with no new runtime gates or measured quality/performance claims.
 
