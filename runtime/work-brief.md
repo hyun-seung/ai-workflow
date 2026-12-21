@@ -114,13 +114,13 @@ guard plan의 dispatch_brief는 manifest SHA256, caller context/spec 경로, tas
 
 ## 공통 경계와 API
 
-입력당 최대 4 MiB, 중첩 container 최대 32단계, 객체 키를 포함한 JSON token 최대 150,000개다. UTF-8 정규 파일 하나만 지정하며 `manifest --prior`만 두 번째 파일을 허용한다. 최종 경로 요소의 symlink, 비정규 파일, 읽는 동안 확인된 metadata 변경, 중복 키, 비유한 숫자(지수 overflow 포함), 잘못된 JSON/UTF-8와 lone surrogate를 거부한다. 상위 디렉터리 symlink는 해결될 수 있으며 이 도구는 격리된 filesystem sandbox가 아니다. metadata 대조는 immutable snapshot이나 authenticity를 보장하지 않는다.
+입력당 최대 4 MiB다. JSON 명령은 중첩 container 최대 32단계, 객체 키를 포함한 token 최대 150,000개다. UTF-8 정규 파일 하나만 지정하며 `manifest --prior`만 두 번째 파일을 허용한다. 최종 경로 요소의 symlink, 비정규 파일, 읽는 동안 확인된 metadata 변경과 잘못된 UTF-8를 거부한다. JSON에는 중복 키, 비유한 숫자(지수 overflow 포함), 잘못된 구문과 lone surrogate 검사도 적용한다. 상위 디렉터리 symlink는 해결될 수 있으며 이 도구는 격리된 filesystem sandbox가 아니다. metadata 대조는 immutable snapshot이나 authenticity를 보장하지 않는다.
 
-stdout은 개행을 포함한 UTF-8 최대 8 KiB다. 모든 명령의 선택적 `--output-bytes 512..8192`로 더 작은 상한을 지정할 수 있으며 기본 출력은 그대로다. 결과가 넘치면 목록 끝 항목을 생략하고 `output_complete:false`, `omitted_output_items`에 수를 남긴다. 선택 내부의 키·값 생략은 각각 별도 표시한다. `output_complete:true`는 생성된 요약의 출력이 모두 실렸다는 뜻이며 원본 전체 내용·검증 완료를 뜻하지 않는다. 고정 메타데이터도 담을 수 없는 상한은 오류다. 예상된 입력/옵션 오류는 stdout 없이 exit 2, stderr `work_brief: invalid_or_unsupported_input`이다. 경로·입력 값·traceback을 오류에 넣지 않는다. 유효한 선언의 gap은 exit 0과 `status:gaps`로 반환한다. 자동화는 exit 0을 완료로 해석하지 않는다. CLI 옵션 약어는 지원하지 않는다.
+stdout은 개행을 포함한 UTF-8 최대 8 KiB다. 모든 명령의 선택적 `--output-bytes 512..8192`로 더 작은 상한을 지정할 수 있으며 기존 명령의 기본 출력은 그대로다. JSON 요약의 목록 출력이 넘치면 끝 항목을 생략하고 `output_complete:false`, `omitted_output_items`에 수를 남긴다. 선택 내부의 키·값 생략은 각각 별도 표시한다. `output_complete:true`는 생성된 요약의 출력이 모두 실렸다는 뜻이며 원본 전체 내용·검증 완료를 뜻하지 않는다. 고정 메타데이터도 담을 수 없는 상한은 오류다. 예상된 입력/옵션 오류는 stdout 없이 exit 2, stderr `work_brief: invalid_or_unsupported_input`이다. 경로·입력 값·traceback을 오류에 넣지 않는다. 유효한 선언의 gap은 exit 0과 `status:gaps`로 반환한다. 자동화는 exit 0을 완료로 해석하지 않는다. CLI 옵션 약어는 지원하지 않는다.
 
 표준 라이브러리만 사용한다. 기존 `native_record`의 중복 키/비유한 상수 거부 패턴을 독립된 작은 함수로 사용해 세션 수집기 import를 피한다. `context_input`은 문서 발췌용이고 `lifecycle_io`는 쓰기·수집 연결을 포함하므로 이 도구에 import하지 않는다.
 
-Python 호출은 `scripts`를 import 경로에 둔 뒤 `work_brief.run(command, path, **options)`를 사용한다. 반환값은 CLI와 동일하게 제한된 JSON 문자열이고 예상된 오류는 generic `ValueError`다. `command`는 `inspect / plan / manifest`, 선택 `ui-plan / ui-report`와 아래 `behavior`다. 공통 선택 인자는 `output_bytes=8192`이며 CLI 옵션의 snake_case 이름을 쓴다. `inspect`의 반복 pointer만 `pointers=[...]`이다. 내부 data 함수 대신 이 파일 API를 사용해야 입력 한도가 적용된다. `python3 -B` 또는 호출 환경의 bytecode 비활성화를 사용하면 import cache 생성도 피할 수 있다.
+Python 호출은 `scripts`를 import 경로에 둔 뒤 `work_brief.run(command, path, **options)`를 사용한다. 반환값은 CLI와 동일하게 제한된 JSON 문자열이고 예상된 오류는 generic `ValueError`다. `command`는 `inspect / excerpt / plan / manifest`, 선택 `ui-plan / ui-report`와 아래 `behavior`다. 공통 선택 인자는 `output_bytes=8192`이며 CLI 옵션의 snake_case 이름을 쓴다. `inspect`의 반복 pointer만 `pointers=[...]`이다. 내부 data 함수 대신 이 파일 API를 사용해야 입력 한도가 적용된다. `python3 -B` 또는 호출 환경의 bytecode 비활성화를 사용하면 import cache 생성도 피할 수 있다.
 
 ## 행동 관측 자료 점검
 
@@ -142,6 +142,28 @@ must_not의 pass는 금지 행동을 하지 않았다는 선언이다. 중복·�
 `references_authenticated:false`는 항상 유지한다. 유효한 자료의 누락·상충도 exit 0이므로
 종료 코드만으로 수용하지 않는다. 파일에 실제 실행 내용이 존재하는지와 의미·독립성·출처는
 담당자가 확인한다. 작은 일상 작업마다 새 관측 파일·추가 평가자를 요구하지 않는다.
+
+## excerpt
+
+긴 문서·코드·로그를 통째로 출력하지 않고 필요한 텍스트를 제한해 읽는다. 먼저 `rg -n`으로
+관련 위치를 좁히며 이미 확인한 같은 snapshot은 재조회하지 않는다.
+
+```sh
+python3 -B scripts/work_brief.py excerpt runtime/session-practices.md --line 15 --output-bytes 2048
+```
+
+CLI 기본 상한은 2048 bytes이며 기존 명령과 같은 `--output-bytes 512..8192`를 지원한다.
+처음에는 `rg -n`으로 찾은 1-based LF 행을 `--line`으로 지정할 수 있다. `--line`과 0이 아닌
+`--offset`은 함께 쓸 수 없다. `--offset`은 0부터 시작하는 Unicode 문자 위치,
+`--characters`는 원하는 최대 문자 수
+(기본 2000, 1..16384)다. 직렬화·이스케이프·메타데이터를 포함한 실제 UTF-8 출력이 상한에
+맞도록 본문을 줄인다. 긴 한 줄과 다중 byte 문자도 다음 조회로 진행할 수 있다.
+
+`has_more:true`이면 필요할 때만 반환한 `next_offset`과 `source_sha256`을 각각
+`--offset`, `--sha256`으로 전달한다. 해시가 바뀌면 이어 읽기를 거부한다. 해시는 전체 명시
+파일의 일치 확인이며 인증은 아니다. `output_complete:true`는 이 발췌의 출력이 완전하다는
+뜻이며 파일 전체 읽기·검증 완료가 아니다. 원문을 출력하므로 공유 범위는 호출자가 선택한다.
+읽기만 수행하며 경로 탐색·내용 실행·세션 원본 수집이나 앱 출력의 자동 가로채기는 하지 않는다.
 
 ## inspect
 

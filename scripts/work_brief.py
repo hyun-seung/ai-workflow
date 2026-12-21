@@ -71,7 +71,7 @@ def preflight(raw):
         require(0 <= depth <= MAX_DEPTH and nodes <= MAX_NODES)
 
 
-def read_artifact(path):
+def read_text(path):
     """Read only this named regular file, refusing a final-component symlink."""
     try:
         flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
@@ -83,7 +83,14 @@ def read_artifact(path):
             after = os.fstat(stream.fileno())
         fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
         require(len(raw) <= MAX_BYTES and all(getattr(before, k) == getattr(after, k) for k in fields))
-        decoded = raw.decode('utf-8')
+        return raw.decode('utf-8')
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        raise ValueError(ERROR) from None
+
+
+def read_artifact(path):
+    try:
+        decoded = read_text(path)
         preflight(decoded)
         data = json.loads(decoded, object_pairs_hook=unique_object, parse_constant=reject_constant)
         stack = [data]
@@ -640,15 +647,52 @@ def serialize(result, output_bytes=MAX_OUTPUT):
         result['omitted_output_items'][key] = result['omitted_output_items'].get(key, 0) + 1
 
 
+def excerpt(path, offset, characters, sha256, output_bytes, line):
+    content = read_text(path)
+    require(type(offset) is int and 0 <= offset <= len(content))
+    if line is not None:
+        require(type(line) is int and 1 <= line <= MAX_BYTES + 1 and offset == 0)
+        for _ in range(line - 1):
+            found = content.find('\n', offset)
+            require(found >= 0)
+            offset = found + 1
+    require(type(characters) is int and 1 <= characters <= 16384)
+    observed = hashlib.sha256(content.encode('utf-8')).hexdigest()
+    require(sha256 is None or sha256 == observed)
+    # Fit the serialized UTF-8 bytes, including escaped controls and continuation
+    # metadata. A character limit alone does not bound the actual tool output.
+    low, high = offset, min(len(content), offset + characters)
+    best = None
+    best_end = offset
+    while low <= high:
+        end = (low + high) // 2
+        row = dict(kind='excerpt', scope='selected_text_only', source_sha256=observed,
+                   offset=offset, next_offset=end, source_characters=len(content),
+                   has_more=end < len(content), text=content[offset:end])
+        try:
+            encoded = serialize(row, output_bytes)
+        except ValueError:
+            high = end - 1
+        else:
+            best = encoded
+            best_end = end
+            low = end + 1
+    require(best is not None and (best_end > offset or offset == len(content)))
+    return best
+
+
 def run(command, path, *, pointers=(), values=False, keys=8, scalar_chars=128, pointer='', prior=None,
-        prior_pointer='', output_bytes=MAX_OUTPUT):
+        prior_pointer='', output_bytes=MAX_OUTPUT, offset=0, characters=2000, sha256=None, line=None):
     """Public file API: returns bounded JSON text; expected errors are generic ValueError."""
     try:
-        require(command in ('inspect', 'plan', 'manifest', 'ui-plan', 'ui-report', 'behavior'))
+        require(command in ('inspect', 'excerpt', 'plan', 'manifest', 'ui-plan', 'ui-report', 'behavior'))
         require(type(output_bytes) is int and 512 <= output_bytes <= MAX_OUTPUT)
         require(command == 'inspect' or (not pointers and not values and keys == 8 and scalar_chars == 128))
         require(command == 'manifest' or (pointer == '' and prior is None and prior_pointer == ''))
         require(prior is not None or prior_pointer == '')
+        require(command == 'excerpt' or (offset == 0 and characters == 2000 and sha256 is None and line is None))
+        if command == 'excerpt':
+            return excerpt(path, offset, characters, sha256, output_bytes, line)
         data = read_artifact(path)
         if command in ('ui-plan', 'ui-report'):
             stack = [data]
@@ -690,10 +734,15 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = Parser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='command', required=True)
-    for command in ('inspect', 'plan', 'manifest', 'ui-plan', 'ui-report', 'behavior'):
+    for command in ('inspect', 'excerpt', 'plan', 'manifest', 'ui-plan', 'ui-report', 'behavior'):
         sub = commands.add_parser(command, allow_abbrev=False)
         sub.add_argument('path')
-        sub.add_argument('--output-bytes', type=int, default=MAX_OUTPUT)
+        sub.add_argument('--output-bytes', type=int, default=2048 if command == 'excerpt' else MAX_OUTPUT)
+        if command == 'excerpt':
+            sub.add_argument('--line', type=int)
+            sub.add_argument('--offset', type=int, default=0)
+            sub.add_argument('--characters', type=int, default=2000)
+            sub.add_argument('--sha256')
         if command == 'inspect':
             sub.add_argument('--pointer', dest='pointers', action='append', default=[])
             sub.add_argument('--values', action='store_true')

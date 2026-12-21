@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Connect weekly maintenance jobs to explicitly provisioned external refresh state, with a fresh acknowledgement per run. Shorten common startup guidance and move the existing managed-development entry contracts to a conditional document; preserve authorization, native admission, result and usage gates.
+
+- Add bounded text excerpts with pinned continuation to the existing work-brief CLI, preserving file and JSON checks. Distinguish host sleep overlap from model/tool time in request measurements; these controls do not change power settings or establish token savings.
+
 - Use linked shared instruction files for guidance refresh; send update messages to other conversations only on explicit request. Add a deterministic recovery sequence property test covering replay, restored usage rows and ownership changes without changing collection behavior.
 
 - Record six existing developer conversations' guidance acknowledgements and one scoped Java/Spring Batch contract trial: 19 integration tests with mocked HTTP, an isolated PostgreSQL schema and consumer API fixtures. Reading acknowledgements and local trial results do not establish production adoption, independent review or reduced rework and cost.

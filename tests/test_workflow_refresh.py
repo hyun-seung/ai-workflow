@@ -54,6 +54,29 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(self.call()['status'], 'acknowledged')
         self.assertEqual((self.state / 'refresh.json').stat().st_mode & 0o777, 0o600)
 
+    def test_scheduled_runs_keep_external_state_and_separate_run_acknowledgements(self):
+        inside = self.project / 'run'
+        inside.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, 'unsafe_state_directory'):
+            self.call(state_dir=inside / 'workflow-refresh', prepare_state=True)
+        self.assertFalse((inside / 'workflow-refresh').exists())
+        for job in ('guidance', 'skills'):
+            parent = self.base / job
+            parent.mkdir(mode=0o700)
+            args = dict(state_dir=parent / 'workflow-refresh', consumer='automation-' + job,
+                        task='run-1', documents=['roles/backend.md'])
+            first = self.call(prepare_state=True, **args)
+            self.call('ack', observation=first['observation'], **args)
+            self.assertEqual(self.call(**args)['status'], 'acknowledged')
+            second_args = args | {'task': 'run-2'}
+            second = self.call(**second_args)
+            self.assertEqual(second['status'], 'read_required')
+            saved = json.loads((parent / 'workflow-refresh' / 'refresh.json').read_text())
+            self.assertIsNotNone(saved['tasks']['run-1']['acknowledged'])
+            self.assertIsNone(saved['tasks']['run-2']['acknowledged'])
+            with self.assertRaises(ValueError):
+                self.call(**(args | {'consumer': 'another-job'}))
+
     def cli(self, *extra, action='check'):
         command = [sys.executable, wr.__file__, action]
         for name, value in self.kw.items():

@@ -37,6 +37,9 @@
 
 ### 결과와 적용 경계
 
+- 설치 시 등록 파일의 `workflow_refresh`에 예약 전용 consumer와 저장소 밖 owner-private
+  `workflow-refresh` 경로를 고정한다. 실행은 이 경로의 상태 두 파일만 추가로 쓸 수 있으며
+  결과 run 폴더와 혼용하지 않는다. 준비·안전성·한도와 실제 읽기/ack는 [갱신 계약](workflow-refresh.md)을 따른다.
 - 기존 작업 공간에서 새 세션으로 실행한다. 미커밋 지침도 읽되 기존 파일은 수정하지 않는다. `local/guidance-review/runs/<실행별 폴더>/`에 report.md, sources.json, baseline.json, 마지막으로 complete.json을 만든다. 변경 제안이 있으면 proposed.patch를 추가한다. 이 경로는 `.gitignore`로 제외되며 기밀 자료 저장소를 대신하지 않는다.
 - 다음 실행은 complete.json이 있는 가장 최근 기록을 비교 기준으로 삼는다. 출처 조회 실패는 partial로 남기고 마지막 성공 관측을 유지한다. 패치는 `git apply --check`와 기준 파일 해시 대조로 확인하지만 자동 적용하지 않는다. 반영 시에는 최신 원격 main과 대상 파일을 대조한다. 오래된 checkout에서 미반영이라는 이유만으로 main에도 없는 변경이라고 판단하지 않는다.
 - 공개할 결과는 출처·판단·적용 상태·검증 한계를 요약해 점검 문서에 남긴다. 원본 보고서·기준 해시·적용 전 패치는 당시 기록으로 보존하고, 공개 요약을 만들었다고 로컬 등록 정보나 실행 로그까지 Git에 추가하지 않는다.
