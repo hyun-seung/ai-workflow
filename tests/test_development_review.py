@@ -67,6 +67,110 @@ class ReviewTests(unittest.TestCase):
         self.release(v)
         return self.c.complete(self.receipt(v))
 
+    def missing_evidence(self, **changes):
+        v = self.launch(self.prior(), 'prior-reviewer')
+        self.release(v)
+        self.missing = dict(ac_id='AC2', required=True, resolved=False, detail='Empty-state observation missing')
+        result = dict(acceptance={'AC1': 'pass', 'AC2': 'unverified'}, findings=[self.missing])
+        result.update(changes)
+        return self.c.complete(self.receipt(v, 'changes_requested', **result))
+
+    def test_unreserved_retry_after_missing_evidence_can_receive_only_review(self):
+        pending = self.missing_evidence()
+        self.assertEqual((pending['phase'], pending['role']), ('ready', 'developer'))
+        v = self.continuation()
+        self.assertEqual(v['role'], 'reviewer')
+        self.assertEqual(len(self.c._read()['stages']), 1)
+        v = self.launch(v, 'evidence-reviewer')
+        self.release(v)
+        self.c.complete(self.receipt(v, findings=[dict(self.missing, resolved=True)]))
+        report = self.e.report()
+        self.assertTrue(report['verification_scope_complete'])
+        self.assertFalse(report['workflow_complete'])
+        self.assertEqual([x['role'] for x in report['executions']], ['reviewer'])
+        self.preserved()
+
+    def test_missing_evidence_retry_cannot_hide_a_real_failed_criterion(self):
+        self.missing_evidence(acceptance={'AC1': 'fail', 'AC2': 'unverified'})
+        with self.assertRaisesRegex(ValueError, 'review_boundary'):
+            self.continuation()
+        self.assertFalse(self.c.path.exists())
+        self.preserved()
+
+    def test_missing_evidence_retry_cannot_hide_an_out_of_scope_required_finding(self):
+        finding = dict(ac_id='AC1', required=True, resolved=False, detail='Actual behavior defect')
+        self.missing_evidence(findings=[finding])
+        with self.assertRaisesRegex(ValueError, 'review_boundary'):
+            self.continuation()
+        self.preserved()
+
+    def test_reserved_retry_is_not_a_quiescent_evidence_boundary(self):
+        pending = self.missing_evidence()
+        n = f.execution('retry')
+        n.update(guard_directory=str(self.root / 'guard'), guard_operation_id='retry-op')
+        self.c.reserve(pending['stage_id'], dw.intent_for(n))
+        with self.assertRaisesRegex(ValueError, 'review_boundary'):
+            self.continuation()
+        self.preserved()
+
+    def test_missing_evidence_retry_still_requires_unchanged_source(self):
+        self.missing_evidence()
+        (self.project / 'app.py').write_text('value = 2\n')
+        with self.assertRaisesRegex(ValueError, 'snapshot_changed'):
+            self.continuation()
+        self.preserved()
+
+    def test_missing_evidence_retry_does_not_add_budget(self):
+        self.p['max_dispatches'] = 2
+        self.write_policy()
+        self.missing_evidence()
+        with self.assertRaisesRegex(ValueError, 'budget_exhausted'):
+            self.continuation()
+        self.preserved()
+
+    def test_failed_review_self_test_is_not_only_missing_evidence(self):
+        self.missing_evidence(self_test='fail')
+        with self.assertRaisesRegex(ValueError, 'review_boundary'):
+            self.continuation()
+        self.preserved()
+
+    def test_strict_ui_missing_evidence_does_not_repeat_frontend_or_visual_stage(self):
+        v = self.launch(self.entry(pf.strict_plan()), 'frontend-author')
+        receipt = self.receipt(v, self_test='pass')
+        receipt['result'].update(artifact=None, visual_evidence=[])
+        pf.frontend_result(v, receipt['result'])
+        self.release(v)
+        v = self.launch(self.c.complete(receipt), 'visual-review')
+        stage = self.c._read()['stages'][0]
+        capture = dict(kind='image', subject='implementation', provenance='implementation_capture',
+            implementation_stage_id=stage['id'], source_ref='synthetic-current-image',
+            snapshot=v['reviewed_snapshot'], observer='coordinator-example')
+        reference = dict(capture, subject='design_reference', provenance='design_reference',
+            implementation_stage_id=None, source_ref='synthetic-reference-image')
+        receipt = self.receipt(v)
+        receipt['result'].update(artifact=None, visual_evidence=[capture, reference],
+            visual_quality=pf.quality_result(capture, reference))
+        self.release(v)
+        v = self.launch(self.c.complete(receipt), 'prior-reviewer')
+        self.release(v)
+        finding = dict(ac_id='AC2', required=True, resolved=False, detail='Empty screen not observed')
+        pending = self.c.complete(self.receipt(v, 'changes_requested',
+            acceptance={'AC1': 'pass', 'AC2': 'unverified'}, findings=[finding],
+            artifact=None, visual_evidence=[]))
+        self.assertEqual(pending['role'], 'frontend')
+        v = self.continuation()
+        self.assertEqual(v['role'], 'reviewer')
+        v = self.launch(v, 'evidence-reviewer')
+        self.release(v)
+        self.c.complete(self.receipt(v, findings=[dict(finding, resolved=True)]))
+        report = self.e.report()
+        self.assertTrue(report['verification_scope_complete'])
+        self.assertEqual(report['visual_quality'], 'pass')
+        self.assertEqual(report['frontend_prerequisite'], 'pass')
+        self.assertEqual(report['reused_gates']['frontend'], 'pass')
+        self.assertFalse(report['historical_workflow_complete'])
+        self.preserved()
+
     def continuation(self, *, enter=True):
         self.old_c, self.old_e = self.c, self.e
         self.original_bytes = self.old_c.path.read_bytes(), self.old_e.path.read_bytes()

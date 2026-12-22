@@ -105,6 +105,32 @@ def result_valid(s, result):
         d.text(f['detail'])
 
 
+def review_boundary(state):
+    """An unreserved retry is not implementation when only review evidence is missing."""
+    last = state['stages'][-1]
+    if last['role'] == 'reviewer':
+        return last, state
+    if (state['phase'] != 'ready' or len(state['stages']) < 2 or
+            last['role'] not in ('developer', 'frontend', 'backend') or
+            any(last.get(k) is not None for k in ('intent', 'native', 'result'))):
+        raise ValueError('review_source_not_quiescent_review_boundary')
+    reviewed = state['stages'][-2]
+    result = reviewed.get('result') or {}
+    acceptance = result.get('acceptance', {})
+    missing = {key for key, value in acceptance.items() if value == 'unverified'}
+    if (reviewed['role'] != 'reviewer' or reviewed.get('native') is None or not missing or
+            last['snapshot'] != (reviewed['snapshot'] if state['version'] == 3 else None) or
+            acceptance.keys() != state['acceptance'].keys() or
+            any(value not in ('pass', 'unverified') for value in acceptance.values()) or
+            result.get('self_test') not in ('pass', 'not_applicable') or
+            any(f['required'] and not f['resolved'] and f['ac_id'] not in missing
+                for f in result.get('findings', []))):
+        raise ValueError('review_source_not_quiescent_review_boundary')
+    # The saved source and all its stages remain bound and are never rewritten.
+    gates_state = dict(state, stages=state['stages'][:-1])
+    return reviewed, gates_state
+
+
 def source(c, link, acceptance, files):
     """Validate original gates without writing or importing historical executions."""
     d = api()
@@ -132,7 +158,7 @@ def source(c, link, acceptance, files):
     if journal['native']['status'] != 'available':
         raise ValueError('review_source_native_not_available')
     canonical_actor(*d.actor_from_coordinator(c.binding['coordinator_actor']))
-    last = state['stages'][-1]
+    last, gates_state = review_boundary(state)
     if (last['role'] != 'reviewer' or state['phase'] not in ('ready', 'completed', 'failed', 'exhausted') or
             (last['result'] is None and (last['intent'] is not None or last['native'] is not None))):
         raise ValueError('review_source_not_quiescent_review_boundary')
@@ -141,7 +167,7 @@ def source(c, link, acceptance, files):
     for stage in state['stages']:
         n, r = stage['native'], stage['result']
         if n is None:
-            if stage is not last or r is not None or stage['intent'] is not None:
+            if stage is not state['stages'][-1] or r is not None or stage['intent'] is not None:
                 raise ValueError('review_incomplete_source_execution')
             continue
         d.native(n)
@@ -172,7 +198,7 @@ def source(c, link, acceptance, files):
         raise ValueError('review_source_snapshot_changed')
     if state['version'] == 3:
         from development_plan import sequence
-        gates = old._gates(state)
+        gates = old._gates(gates_state)
         if gates['omissions'] or any(gates['statuses'].get(k) != 'pass' for k in sequence(state['plan'])[:-1]) or not old._design_ready(state):
             raise ValueError('review_required_prior_gates_not_passed')
     directories = {x['native']['guard_directory'] for x in state['stages'] if x['native']}
@@ -463,8 +489,9 @@ class ReviewMixin:
         if r:
             output['unresolved_required_findings'].extend(f for f in r['findings'] if f['required'] and not f['resolved'])
         if prior['version'] == 3:
-            output.update(old._quality_coverage(prior))
+            _, gates_state = review_boundary(prior)
+            output.update(old._quality_coverage(gates_state))
             output['functionality'] = status
-            output['reused_gates'] = old._gates(prior)['statuses']
+            output['reused_gates'] = old._gates(gates_state)['statuses']
         if r and not passed: output['omissions'].append('review_failed_or_unverified_original_obligations')
         return output

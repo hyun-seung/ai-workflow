@@ -13,6 +13,12 @@
 - Split backend guidance into a shared entry point and task-specific details, retaining existing heading links. Add scoped historical-risk review and optional property-based checks, plus six public Python regression tasks with separate manual quality criteria and a bounded inode-oracle property test. Baseline tests are not agent-quality or savings measurements; no new skill dependency, model judge or runtime gate is added.
 - Extend existing backend guidance with migration coverage, portable tests, bounded batch/pagination behavior, observation ownership and trace provenance, and concise reusable-module setup. Keep project-specific style choices local; guidance only, with no new runtime gates or measured quality/performance claims.
 
+## 0.13.4 — verification-only recovery and scoped closeout guidance; no tagged release
+
+- Allow the explicit verification-only route to retain an unreserved implementation retry when the preceding review has only passed/unverified criteria and valid prior gates. Preserve failed criteria, source drift, reservations, original custody/budget checks and historical results; report reused frontend gates consistently.
+- Consolidate change-scoped verification and evidence reuse, validate the first required capture before bulk collection, and link frontend/designer guidance without reducing required independent review or claiming measured savings.
+- Extend temporary preview/QA process guidance to ordinary work and stage transitions: record ownership and stop conditions, verify child/listener and command-session closure, and preserve explicitly retained or unowned services. No automatic process discovery or termination is added.
+
 ## 0.13.3 — workflow lint and measurement adoption notes; no tagged release
 
 - Add a separate actionlint 1.7.12 workflow and local authoring check for Actions structure and expression contexts. Show main-branch workflow badges and distinguish the selected commit's outcome from historical failures.

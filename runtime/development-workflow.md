@@ -119,6 +119,14 @@ gate는 functional reviewer로 대체하지 않는다. source profiles, Batch un
 evidence-correction journal, continuation의 continuation, 새 plan/profiles/direct 조합은 명시 거부한다.
 source identity/hash는 조율자의 관측·무결성 연결이며 작성자 주장에 인증 권한을 부여하지 않는다.
 
+검토의 AC가 `pass/unverified`뿐이고 하나 이상 미확인이며, 검토 자체 검사에 실패·미확인이 없고
+미해결 필수 지적이 그 미확인 AC에만 연결된 경우에는 자동 생성된 마지막 미실행 구현 단계도
+검증 경계로 받을 수 있다. 그 단계는 아직 intent/native/result가 없어야 하고 원래 버전의 snapshot
+규칙(v2는 미지정, v3는 직전 reviewer와 동일)을 지켜야 한다. 현재 소스는 직전 성공 구현·검토와
+같아야 한다. 새 검토는 누락된 실제 확인과 유효한 기존 근거를 연결하며, 실제 `fail`
+AC·다른 필수 결함·시각 gate 실패·이미 예약한 수정·소스 변경은 이 예외로 통과하지 않는다.
+원본의 미실행 단계·실패·판정을 지우지 않고 기존 누적 한도와 단일 continuation 목적지를 유지한다.
+
 새 검토도 **기존 `reserve → dispatch_guard start → attach → exact exit/guard refresh → complete → report`**를
 사용한다. 별도 launcher나 native 호출은 없다. reserve가 내구 저장한 `submit_once`일 때만 동일 request·원래
 공유 ledger·기존 누적/동시 한도(standalone 1)로 verifier를 시작한다. 과거 operation을 새 예약으로 사용하거나
