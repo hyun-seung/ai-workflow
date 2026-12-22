@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+## 0.14.0 — explicit worker response accounting and backend guidance; no tagged release
+
+- Add explicit Orca/Codex worker response-record accounting (v5 original/v6 followup), nested snapshot custody and pinned receipt-v2 recovery. Independent recheck and two real closed-worker captures, database import/restore and idempotent replay were verified with prior rows preserved. Legacy defaults and failures remain; installed automatic hooks do not select this family. See [the selection recipe](runtime/native-record.md#명시적-worker-응답-레코드-선택-v5v6).
+
 - Refine backend logging around actual request/data flow, typed fixed structures, trace ownership, secret-safe output and real transaction facts. Preserve project-specific format/type choices, required audit events and transaction guarantees; add no runtime gates or automatic project refactoring.
+- Clarify DTO/record preference, bounded dynamic JSON ownership and avoidance of convenience Map replacements or unnecessary logging DTOs. Default Java/Spring `var` usage to the application entry class while preserving explicit project rules.
 
 - Connect weekly maintenance jobs to explicitly provisioned external refresh state, with a fresh acknowledgement per run. Shorten common startup guidance and move the existing managed-development entry contracts to a conditional document; preserve authorization, native admission, result and usage gates.
 

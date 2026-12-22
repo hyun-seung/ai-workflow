@@ -17,6 +17,149 @@ from test_native_record import event, context, assigned
 from test_dispatch_usage import count, boundary
 
 
+class WorkerResponseHookTests(unittest.TestCase):
+    def setUp(self):
+        from test_native_record import WorkerResponseFixture
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.f=WorkerResponseFixture(self.tmp.name)
+        self.store=Store(self.f.private/'trace.sqlite3');self.addCleanup(self.store.close)
+        bundle=load_bundle(Path(__file__).parent/'fixtures/traces/sample.json')
+        bundle['actors'][1].update(role='backend',provider='codex');self.store.import_bundle(bundle)
+        self.config=dict(version=1,project=str(self.f.project),ledger=str(self.f.private/'dispatches.json'),
+            directory=str(self.f.private/'hooks'),trace_db=str(self.store.path) if hasattr(self.store,'path') else str(self.f.private/'trace.sqlite3'),coordinator='coordinator_example')
+        self.config_path=self.f.private/'config.json';self.write(self.config_path,self.config)
+        self.ledger=dict(version=1,coordinator='coordinator_example',requests={},operations=dict(example=self.f.operation))
+        self.write_ledger()
+        self.payload=dict(hook_event_name='Stop',session_id='session_example',turn_id='turn_one',cwd=str(self.f.project),
+            transcript_path=str(self.f.source),stop_hook_active=False)
+
+    def write(self,path,value):path.write_text(json.dumps(value));path.chmod(0o600)
+    def write_ledger(self):self.write(Path(self.config['ledger']),self.ledger)
+    def config_now(self):return hook.load_config(self.config_path)
+    def run_collect(self,**extra):
+        args=dict(accounting_source='token_usage_record',worker_snapshot=str(self.f.snapshot));args.update(extra)
+        return hook.collect(self.config_now(),self.payload,attempts=1,delay=0,**args)
+    def rows(self):return self.store.db.execute('SELECT * FROM records ORDER BY kind,id').fetchall()
+    def usage(self):return [e for e in self.store.request('sample-request')['events'] if e['kind']=='usage']
+    def receipt(self):
+        from lifecycle_io import digest
+        key=digest(dict(session=self.payload['session_id'],turn=self.payload['turn_id']))
+        path=Path(self.config['directory'])/(key+'.receipt.json')
+        return path,json.loads(path.read_text())
+    def opt_forward(self):
+        ledger=guard.Ledger(self.f.private,self.f.project,'coordinator_example')
+        self.ledger['operations']={};self.write_ledger()
+        plan=dict(self.f.operation['plan'],action='start',worktree='current')
+        self.f.operation['plan']=hook.prepare_forward_collection(ledger,'sample-request','example',plan,str(self.config_path))
+        self.ledger['operations']['example']=self.f.operation;self.write_ledger()
+
+    def test_first_durable_pin_and_programmatic_replay(self):
+        original=hook.bounded_save;seen=[];before=self.rows()
+        def check(path,value,project):
+            if not seen:
+                self.assertEqual(value['version'],2);self.assertEqual(value['status'],'pending')
+                self.assertIn('worker_snapshot_evidence',value);self.assertNotIn('snapshot',value)
+                self.assertEqual(before,self.rows());self.assertFalse(list(Path(self.config['directory']).glob('*.metadata.json')))
+            seen.append(str(path));return original(path,value,project)
+        with patch.object(hook,'bounded_save',side_effect=check):row=self.run_collect()
+        self.assertEqual(row['status'],'collected');self.assertEqual(row['version'],2)
+        self.assertEqual(self.usage()[0]['detail']['usage']['version'],5)
+        before=self.rows();self.assertTrue(self.run_collect(worker_snapshot=None)['replay']);self.assertEqual(before,self.rows())
+        with self.assertRaises(ValueError):hook.collect(self.config_now(),self.payload,attempts=1,delay=0)
+
+    def test_manual_saved_original_and_followup_verify_without_stop_receipts(self):
+        for later in (False,True):
+            record=self.f.record(later);event=hook.event_input(dict(self.payload,turn_id='turn_two' if later else 'turn_one'))
+            pin=record['worker_snapshot_evidence']
+            hook.saved_record(self.config_now(),event,'example',self.f.operation,record,worker_snapshot_evidence=pin)
+            hook.verify_saved_measurement(self.config_now(),event,self.f.operation,record,worker_snapshot_evidence=pin)
+        self.assertFalse(list(Path(self.config['directory']).glob('*.receipt.json')));self.assertFalse(self.usage())
+
+    def test_pending_before_measurement_retains_pin_and_refuses_legacy_upgrade(self):
+        original=copy.deepcopy(self.f.rows);self.f.rows=self.f.rows[:6];self.f.save()
+        row=self.run_collect();self.assertEqual(row['status'],'pending');self.assertNotIn('snapshot',row)
+        self.assertIn('worker_snapshot_evidence',row);self.assertFalse(self.usage())
+        self.f.rows=original;self.f.save()
+        self.assertEqual(self.run_collect(worker_snapshot=None)['status'],'collected')
+
+    def test_followup_requires_original_v5_stop_anchor(self):
+        self.opt_forward();self.payload['turn_id']='turn_two'
+        row=self.run_collect();self.assertEqual(row['status'],'pending');self.assertFalse(self.usage())
+        self.payload['turn_id']='turn_one';self.assertEqual(self.run_collect()['status'],'collected')
+        self.payload['turn_id']='turn_two';self.assertEqual(self.run_collect(worker_snapshot=None)['status'],'collected')
+        self.assertEqual({e['detail']['usage']['version'] for e in self.usage()},{5,6})
+        self.assertTrue(self.run_collect()['replay'])
+        import completion_recovery
+        status=completion_recovery.inspect(self.config_now(),'sample-request')
+        self.assertEqual(status['coverage_summary']['verified_worker_receipts'],2)
+        self.assertEqual(status['operations'][0]['original_stop_status'],'verified')
+        self.payload['turn_id']='turn_one';path,_=self.receipt();path.unlink()
+        self.payload['turn_id']='turn_two'
+        with self.assertRaises(ValueError):self.run_collect()
+
+    def test_receipt_marker_removal_and_version_downgrade_refuse(self):
+        self.run_collect();path,row=self.receipt();before=self.rows()
+        for kind in ('family','pin','version','operation','partial'):
+            bad=copy.deepcopy(row)
+            if kind=='family':bad.pop('accounting_source')
+            elif kind=='pin':bad.pop('worker_snapshot_evidence')
+            elif kind=='version':bad['version']=1
+            elif kind=='operation':bad['operation_binding']['run_id']='other'
+            else:bad['snapshot']={}
+            self.write(path,bad)
+            with self.subTest(kind=kind),self.assertRaises(ValueError):self.run_collect()
+            self.assertEqual(before,self.rows())
+        self.write(path,row)
+
+    def saved_state(self):
+        paths=[self.f.source,self.f.snapshot,*Path(self.config['directory']).glob('*.json')]
+        return (self.rows(),self.store.db.execute('SELECT * FROM collections ORDER BY id').fetchall(),
+                {str(p):(p.read_bytes(),p.stat().st_ino,p.stat().st_mode) for p in paths})
+
+    def test_collected_replay_refuses_forged_event_ids_before_append(self):
+        self.run_collect();path,row=self.receipt()
+        for event_id in ('usage:forged','usage:'+'0'*64):
+            with self.subTest(event_id=event_id):
+                self.write(path,dict(row,event_id=event_id));before=self.saved_state()
+                with patch.object(hook,'append_usage',side_effect=AssertionError('append before verification')):
+                    with self.assertRaisesRegex(ValueError,'recovery_usage_binding_mismatch'):self.run_collect()
+                self.assertEqual(before,self.saved_state())
+        self.write(path,row)
+        before=self.saved_state();replay=self.run_collect(worker_snapshot=None)
+        self.assertTrue(replay['replay']);self.assertEqual(replay['event_id'],row['event_id'])
+        self.assertEqual(before,self.saved_state())
+
+    def test_collected_replay_refuses_missing_or_conflicting_database_before_append(self):
+        row=self.run_collect();eid=row['event_id']
+        original=self.store.db.execute("SELECT body FROM records WHERE kind='event' AND id=?",(eid,)).fetchone()[0]
+        for drift in ('missing','body','request','owner','usage'):
+            with self.subTest(drift=drift):
+                event=json.loads(original)
+                if drift=='body':event['source_id']='wrong-source'
+                elif drift=='request':event['request_id']='other-request'
+                elif drift=='owner':event['actor_id']='sample-coordinator'
+                elif drift=='usage':event['detail']['usage']['measurements']['total_tokens']+=1
+                with self.store.db:
+                    if drift=='missing':self.store.db.execute("DELETE FROM records WHERE kind='event' AND id=?",(eid,))
+                    else:self.store.db.execute("UPDATE records SET body=? WHERE kind='event' AND id=?",(json.dumps(event),eid))
+                before=self.saved_state()
+                reason='usage_missing_from_database' if drift=='missing' else 'usage_database_binding_or_value_mismatch'
+                with patch.object(hook,'append_usage',side_effect=AssertionError('append before verification')):
+                    with self.assertRaisesRegex(ValueError,reason):self.run_collect()
+                self.assertEqual(before,self.saved_state())
+                with self.store.db:
+                    if drift=='missing':self.store.db.execute("INSERT INTO records(kind,id,request_id,body) VALUES('event',?,'sample-request',?)",(eid,original))
+                    else:self.store.db.execute("UPDATE records SET body=? WHERE kind='event' AND id=?",(original,eid))
+
+    def test_collected_rechecks_snapshot_native_owner_config_and_operation(self):
+        self.run_collect();before=self.rows();raw=self.f.snapshot.read_bytes();source=self.f.source.read_bytes()
+        self.f.snapshot.unlink()
+        with self.assertRaises((ValueError,OSError)):self.run_collect(worker_snapshot=None)
+        self.f.snapshot.write_bytes(raw);self.f.snapshot.chmod(0o600)
+        with self.assertRaises(ValueError):self.run_collect(worker_snapshot=None) # Equal bytes, replaced inode.
+        self.assertEqual(before,self.rows())
+
+
 class CompletionHookTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)

@@ -2,6 +2,10 @@
 
 조율자가 등록한 배정만 대상으로 Codex의 `Stop` 이벤트에서 기존 [수집기](native-record.md)와 [SQLite 연결기](trace-usage.md)를 호출한다. 수집기는 원본의 닫힌 native 턴·생성된 Orca task/dispatch 머리말·측정 증가분을 다시 확인한다. 모델의 자기 보고 토큰이나 터미널의 `done` 표시를 합계로 사용하지 않는다.
 
+응답 레코드 family의 v5/v6는 [명시적 선택과 receipt-v2 계약](native-record.md#명시적-worker-응답-레코드-선택-v5v6)을
+따른다. genuine Stop을 받은 프로그램 호출에만 family와 private snapshot을 명시할 수 있으며, 설치된 hook
+CLI/config의 자동 수집은 이 family를 지원하지 않는다. 기존 기본 경로와 v1 영수증은 유지한다.
+
 ## 지원 계약과 활성화 상태
 
 2026-11-12 확인: Orca 1.4.256의 공식 플러그인 `agent.status.changed`는 터미널 상태 이벤트이며 structured worker의 확정 완료·원본 사용량 경로를 제공하지 않는다. 이를 전역 완료 hook으로 대체하지 않는다. Codex CLI 0.167.0 설치를 확인했고, [OpenAI Docs의 hook 계약](https://learn.chatgpt.com/docs/hooks)은 `Stop`에 session_id·turn_id·cwd·transcript_path를 제공한다. 원본 형식은 안정 API가 아니므로 기존 파서와 지원 출처 검사는 유지한다. [Orca host API](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-host-api.md), [Orca hook 가이드](https://orca.dev/docs/agents/hooks-memory)도 함께 확인한다.

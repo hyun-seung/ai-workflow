@@ -17,6 +17,20 @@ from test_dispatch_usage import boundary, count
 
 
 class SelectedCounterValidationTests(unittest.TestCase):
+    def test_response_worker_followup_requires_routing_and_original_operation(self):
+        from test_native_record import WorkerResponseFixture
+        with tempfile.TemporaryDirectory() as root:
+            f=WorkerResponseFixture(root);args=f.args(True)
+            for kind in ('routing','assignment','operation','owner'):
+                changed=copy.deepcopy(args)
+                if kind=='routing':
+                    f.rows[9]['payload'].pop('internal_chat_message_metadata_passthrough',None);f.save()
+                elif kind=='assignment':changed['followup_binding']['assignment']['sha256']='0'*64
+                elif kind=='operation':changed['operation_evidence']['operation']['run_id']='foreign'
+                else:changed['followup_binding']['actor_id']='sample-coordinator'
+                with self.subTest(kind=kind),self.assertRaises(ValueError):inspect_session(**changed)
+                f.rows[9]['payload']['internal_chat_message_metadata_passthrough']=dict(turn_id='turn_two');f.save()
+
     def test_original_counter_and_boundary_gates_are_not_filtered(self):
         import test_collect_request_usage as fixtures
         from native_record import _SelectedSource, read_session

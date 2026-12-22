@@ -221,6 +221,11 @@ def launch_requested(snapshot, target, stage="requested"):
         raise ValueError("launch_snapshot_changed_during_read")
     if len(raw) > MAX_LINE_BYTES:
         raise ValueError("launch_snapshot_limit")
+    return _launch_profile(raw, path, target, stage)
+
+
+def _launch_profile(raw, path, target, stage):
+    unknown = {"model": None, "effort": None, "source": None, "status": "unavailable"}
     try:
         row = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
         result = row['result']
@@ -246,7 +251,7 @@ def launch_requested(snapshot, target, stage="requested"):
                 'path': str(path), 'sha256': hashlib.sha256(raw).hexdigest()})
 
 
-def _read_session_snapshot(project, session_file, session_id, archived_project=False, *, selection=None):
+def _read_session_snapshot(project, session_file, session_id, archived_project=False, *, selection=None, accounting_source=None):
     """Read metadata only from one explicit, stable Orca/Codex source."""
     original = Path(project).expanduser()
     if archived_project and not original.is_absolute():
@@ -264,7 +269,10 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
     digest = hashlib.sha256()
     size = 0
     projection = _TurnProjection(selection) if selection else None
-    typed = bool(selection and selection.get('accounting_source') == 'token_usage_record')
+    if accounting_source not in (None, 'token_usage_record'):
+        raise ValueError('invalid_accounting_source')
+    typed = accounting_source == 'token_usage_record' or bool(selection and selection.get('accounting_source') == 'token_usage_record')
+    assignment_anchors = {}
     response_state = ResponseSequence(session_id) if typed else None
     active_boundary = None
     maximum = selection['scan_max_bytes'] if selection else MAX_BYTES
@@ -318,6 +326,9 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
                 binding = assignment(p)
                 if binding:
                     assignments.append(dict(binding, line=n, context_line=contexts[-1]["line"] if contexts else None))
+                    if typed:
+                        assignment_anchors[n] = dict(sha256=digest.hexdigest(), bytes=size, end_line=n,
+                            identity=dict(dev=before.st_dev, ino=before.st_ino, uid=before.st_uid))
             elif typed and kind == 'token_usage_record':
                 observed_time = timestamp(row.get('timestamp'))
                 if (observed_time is None or response_state.previous_time is not None and
@@ -355,6 +366,10 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
     data = dict(project=project, path=path, contexts=contexts, assignments=assignments,
                 measurements=measurements, boundaries=boundaries, user_lines=user_lines,
                 inherited=inherited, meta=meta, sha256=digest.hexdigest(), size=size, lines=n)
+    if accounting_source == 'token_usage_record':
+        if inherited: raise ValueError('inherited_worker_source')
+        data.update(accounting_source=accounting_source, assignment_anchors=assignment_anchors,
+                    identity=dict(dev=current.st_dev, ino=current.st_ino, uid=current.st_uid))
     if projection:
         data.update(projection.finish(data, current))
     return data, fingerprint(current)
@@ -513,8 +528,8 @@ class _TurnProjection:
                     lines=data['lines'], identity=identity))
 
 
-def read_session(project, session_file, session_id, archived_project=False):
-    return _read_session_snapshot(project, session_file, session_id, archived_project)[0]
+def read_session(project, session_file, session_id, archived_project=False, *, accounting_source=None):
+    return _read_session_snapshot(project, session_file, session_id, archived_project, accounting_source=accounting_source)[0]
 
 
 def _source_identity(path):
@@ -584,7 +599,8 @@ class _SelectedSource:
 
 
 def inspect_session(project, session_file, session_id, task_id, dispatch_id, expected=None, worker_snapshot=None,
-                    request_id=None, role=None, archived_project=False, *, selected_interval=None):
+                    request_id=None, role=None, archived_project=False, *, selected_interval=None,
+                    accounting_source=None, operation_evidence=None, followup_binding=None):
     for value in (session_id, task_id, dispatch_id):
         identifier(value)
     if (request_id is None) != (role is None):
@@ -596,13 +612,19 @@ def inspect_session(project, session_file, session_id, task_id, dispatch_id, exp
     expected = expected or {}
     if set(expected) - set(FIELDS) or any(label(v) is None for v in expected.values()):
         raise ValueError("invalid_expectation")
-    data = read_session(project, session_file, session_id, archived_project)
+    if accounting_source not in (None, 'token_usage_record'):
+        raise ValueError('invalid_accounting_source')
+    if accounting_source is None and (operation_evidence is not None or followup_binding is not None):
+        raise ValueError('explicit_accounting_source_required')
+    data = read_session(project, session_file, session_id, archived_project, accounting_source=accounting_source)
     return _inspect_parsed_session(data, task_id, dispatch_id, expected, worker_snapshot,
-                                   request_id, role, archived_project, selected_interval=selected_interval)
+                                   request_id, role, archived_project, selected_interval=selected_interval, accounting_source=accounting_source,
+                                   operation_evidence=operation_evidence, followup_binding=followup_binding)
 
 
 def _inspect_parsed_session(data, task_id, dispatch_id, expected=None, worker_snapshot=None,
-                            request_id=None, role=None, archived_project=False, *, selected_interval=None):
+                            request_id=None, role=None, archived_project=False, *, selected_interval=None,
+                    accounting_source=None, operation_evidence=None, followup_binding=None):
     expected = expected or {}
     session_id = data['meta']['id']
     project, path = data['project'], data['path']
@@ -613,7 +635,16 @@ def _inspect_parsed_session(data, task_id, dispatch_id, expected=None, worker_sn
     if len(targets) != 1:
         raise ValueError("missing_or_ambiguous_assignment")
     target = targets[0]
-    requested = launch_requested(worker_snapshot, target)
+    typed = accounting_source == 'token_usage_record'
+    if typed:
+        if data.get('accounting_source') != accounting_source or request_id is None or role not in ROLE_IDS - {'coordinator'}:
+            raise ValueError('invalid_worker_response_selection')
+        if (selected_interval is None) == (followup_binding is None):
+            raise ValueError('exactly_one_worker_interval_required')
+        pin, requested, effective = worker_evidence(data, target, operation_evidence, worker_snapshot, request_id, role)
+    else:
+        requested = launch_requested(worker_snapshot, target)
+        effective = launch_requested(worker_snapshot, target, "effective")
     start = target["context_line"]
     index = assignments.index(target)
     end = assignments[index + 1]["context_line"] if index + 1 < len(assignments) else n + 1
@@ -657,12 +688,13 @@ def _inspect_parsed_session(data, task_id, dispatch_id, expected=None, worker_sn
              "assignment_count_in_snapshot": len(assignments),
              "includes_coordinator_or_reviewers": False}
     dispatch_usage = collect_dispatch_usage(session_id, target, assignments, boundaries, measurements,
-                                            user_lines, request_id, role, inherited, selected_interval=selected_interval)
-    return {"schema_version": 1, "kind": "orca_codex_metadata", "recorded_at": datetime.now(timezone.utc).isoformat(),
+                                            user_lines, request_id, role, inherited, selected_interval=selected_interval,
+                                            accounting_source=accounting_source)
+    record = {"schema_version": 1, "kind": "orca_codex_metadata", "recorded_at": datetime.now(timezone.utc).isoformat(),
             "environment": "orca", "provider": "codex", "project": str(project), "binding": target,
             "session": meta, "source": {"path": str(path), "sha256": data["sha256"], "bytes": size,
                                          "lines": n, "assignment_end_exclusive": end},
-            "requested": requested, "launch_effective": launch_requested(worker_snapshot, target, "effective"), "expected": {k: expected.get(k) for k in FIELDS}, "observed_contexts": selected,
+            "requested": requested, "launch_effective": effective, "expected": {k: expected.get(k) for k in FIELDS}, "observed_contexts": selected,
             "verification": {"status": verdict, "checks": checks}, "usage": usage,
             "request_context": {"request_id": request_id, "role": role, "source": 'explicit_coordinator_input'},
             "dispatch_usage": dispatch_usage,
@@ -670,8 +702,136 @@ def _inspect_parsed_session(data, task_id, dispatch_id, expected=None, worker_sn
             "limitations": ["snapshot_only", "no_permission_grant", "single_closed_native_turn_only",
                             "no_coordinator_or_reviewer_usage", "no_tool_token_allocation", "not_a_trace_bundle"]}
 
+    if typed:
+        record['accounting_source'] = accounting_source
+        record['worker_snapshot_evidence'] = pin
+        record['source']['identity'] = data['identity']
+        record['usage'].update(status='unavailable', tokens=dict.fromkeys(TOKENS), line=None, time=None,
+                               issues=['explicit_response_family_not_legacy_session_usage'])
+        if followup_binding is not None:
+            from native_turn_record import collect_worker_followup
+            dispatch_usage = collect_worker_followup(data, followup_binding, operation_evidence['operation'],
+                accounting_source=accounting_source,operation_evidence=operation_evidence,worker_snapshot_evidence=pin)
+            if followup_binding['operation_id'] != operation_evidence['operation_id']:
+                raise ValueError('worker_followup_operation_changed')
+            record.update(kind='orca_codex_worker_followup', worker_followup_binding=followup_binding)
+            for k in ('binding', 'usage', 'request_context', 'archived_project'): record.pop(k, None)
+            record['source'].pop('assignment_end_exclusive', None)
+        if followup_binding is None:
+            dispatch_usage = worker_response_usage(data, target, dispatch_usage, operation_evidence, pin)
+        record['dispatch_usage'] = dispatch_usage
+        record['assignment_provenance'] = dispatch_usage['assignment_provenance']
+        if len(json.dumps(record, ensure_ascii=False, allow_nan=False).encode()) > SELECTED_MAX_METADATA:
+            raise ValueError('worker_metadata_limit')
+    return record
+
+
+def strict_worker_snapshot(filename, project):
+    """Read one private immutable input; validate launch identity on these same bytes."""
+    if not isinstance(filename, str) or not filename or len(filename) > 4096:
+        raise ValueError('invalid_worker_snapshot')
+    path = Path(filename)
+    if (not path.is_absolute() or str(path) != filename or '..' in path.parts or
+            str(path.resolve(strict=True)) != filename):
+        raise ValueError('invalid_worker_snapshot')
+    for excluded in (Path(project).resolve(), Path(__file__).resolve().parents[1]):
+        if path.is_relative_to(excluded): raise ValueError('invalid_worker_snapshot')
+    # Walk components with nofollow: resolving once alone would leave a parent race.
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd); fd = child
+            if part == '.git': raise ValueError('invalid_worker_snapshot')
+        parent = os.fstat(fd)
+        if parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) != 0o700:
+            raise ValueError('invalid_worker_snapshot')
+        child = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(child, 'rb') as stream:
+            before = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or
+                    stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1 or
+                    not 0 < before.st_size <= MAX_LINE_BYTES):
+                raise ValueError('invalid_worker_snapshot')
+            raw = stream.read(MAX_LINE_BYTES + 1)
+            after = os.fstat(stream.fileno())
+        current = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        fingerprint = lambda v: (v.st_dev,v.st_ino,v.st_uid,v.st_size,v.st_mtime_ns,v.st_ctime_ns,v.st_mode,v.st_nlink)
+        if (len(raw) != before.st_size or fingerprint(before) != fingerprint(after) or
+                fingerprint(after) != fingerprint(current) or fingerprint(current) != fingerprint(path.lstat()) or
+                str(path.resolve(strict=True)) != filename):
+            raise ValueError('worker_snapshot_changed')
+    finally:
+        os.close(fd)
+    bounded_json_depth(raw)
+    # Strictly parse even when only structural pin comparison is needed by retry.
+    json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    return raw, dict(dev=before.st_dev, ino=before.st_ino, uid=before.st_uid)
+
+
+def worker_evidence(data, target, evidence, filename, request_id, role):
+    from completion_hook import operation_binding
+    from lifecycle_io import digest
+    if not isinstance(evidence, dict) or set(evidence) != {'operation_id','operation','root_actor_id'}:
+        raise ValueError('invalid_worker_operation_evidence')
+    identifier(evidence['operation_id']); identifier(evidence['root_actor_id'])
+    op = evidence['operation']
+    if not isinstance(op, dict) or not isinstance(op.get('plan'), dict):
+        raise ValueError('invalid_worker_operation_evidence')
+    plan = op['plan']; c = plan.get('usage_collection', {})
+    if not isinstance(c, dict): raise ValueError('worker_operation_changed')
+    if (op.get('state') not in ('bound','released') or plan.get('agent') != 'codex' or
+            plan.get('project') != str(data['project']) or op.get('request_id') != request_id or
+            any(op.get(k) != target[k] for k in ('task_id','dispatch_id')) or
+            c.get('role') != role or role == 'coordinator'):
+        raise ValueError('worker_operation_changed')
+    identifier(op.get('run_id')); identifier(c.get('actor_id'))
+    if c['actor_id'] == evidence['root_actor_id']: raise ValueError('worker_owner_mismatch')
+    raw, identity = strict_worker_snapshot(filename, data['project'])
+    requested = _launch_profile(raw, filename, target, 'requested')
+    effective = _launch_profile(raw, filename, target, 'effective')
+    pin = dict(version=1, path=filename, sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw), identity=identity,
+        assignment={k:target[k] for k in ('task_id','dispatch_id','orca_session_id')},
+        operation_id=evidence['operation_id'],operation_binding_sha256=digest(operation_binding(op)),
+        registered_actor_id=c['actor_id'],root_actor_id=evidence['root_actor_id'])
+    return pin, requested, effective
+
+
+def worker_response_usage(data, target, usage, evidence, pin):
+    from completion_hook import operation_binding
+    from trace_usage import validate_usage
+    if usage['status'] != 'measured':
+        raise ValueError('worker_response_unavailable_' + usage['issues'][0])
+    end = usage['interval']['end_line']
+    start = usage['interval']['start_line']; turn = usage['interval']['native_turn_id']
+    if any(start < u['line'] < end and u['line'] != target['line'] and
+            (u.get('routing_status') != 'valid' or u['turn_id'] != turn) for u in data['user_lines']):
+        raise ValueError('unbound_user_message')
+    original = next(u for u in data['user_lines'] if u['line'] == target['line'])
+    usage.update(version=6 if usage['scope'] == 'worker_followup' else 5,
+        source='codex.token_usage_record.cumulative_delta.v1',
+        worker_snapshot_evidence=pin,
+        assignment_provenance=dict(assignment=target,message_sha256=original['content_sha256'],
+            operation_id=evidence['operation_id'],operation_binding=operation_binding(evidence['operation']),
+            registered_actor_id=pin['registered_actor_id'],root_actor_id=pin['root_actor_id'],
+            project=str(data['project']),source_path=str(data['path']),source_anchor=data['assignment_anchors'][target['line']]),
+        response_records=[dict(line=m['line'],time=m['time'],payload=m['response_record'])
+            for m in data['measurements'] if m['line'] < end],
+        response_origin=dict(session=data['meta'],inherited=False,
+            boundaries=[b for b in data['boundaries'] if b['line'] <= end]))
+    validate_usage(usage)
+    return usage
+
 
 def write_record(record, output, project, archived_project=False):
+    if record.get('accounting_source') == 'token_usage_record' and len((json.dumps(record,ensure_ascii=False,indent=2,allow_nan=False)+'\n').encode()) > SELECTED_MAX_METADATA:
+        raise ValueError('worker_metadata_limit')
+    if record.get('accounting_source') == 'token_usage_record':
+        pin=record['worker_snapshot_evidence']
+        raw,identity=strict_worker_snapshot(pin['path'],project)
+        if identity!=pin['identity'] or len(raw)!=pin['bytes'] or hashlib.sha256(raw).hexdigest()!=pin['sha256']:
+            raise ValueError('worker_snapshot_changed')
+        _launch_profile(raw,pin['path'],pin['assignment'],'requested')
     destination = private_destination(output, Path(project).resolve(strict=not archived_project))
     fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -696,19 +856,27 @@ def main(argv=None):
     parser.add_argument('--request-id', help='Logical user request ID from the coordinator')
     parser.add_argument('--role', choices=sorted(ROLE_IDS), help='Workflow role; requires --request-id')
     parser.add_argument('--archived-project', action='store_true', help='Offline metadata only; allow an explicit former project path')
+    parser.add_argument('--accounting-source', choices=['token_usage_record'])
+    for name in ('operation-evidence','selected-interval','followup-binding'):
+        parser.add_argument('--'+name)
     args = parser.parse_args(argv)
     expected = {k: getattr(args, "expect_" + k) for k in FIELDS if getattr(args, "expect_" + k) is not None}
     try:
+        from native_turn_record import load_binding
+        extra = {k: load_binding(getattr(args,k))[2] if getattr(args,k) is not None else None
+                 for k in ('operation_evidence','selected_interval','followup_binding')}
         record = inspect_session(args.project, args.session_file, args.session_id, args.task_id, args.dispatch_id,
-                                 expected, args.worker_snapshot, args.request_id, args.role, args.archived_project)
+                                 expected, args.worker_snapshot, args.request_id, args.role, args.archived_project,
+                                 accounting_source=args.accounting_source, **extra)
         output = write_record(record, args.output, args.project, args.archived_project)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
         # OS exception strings may contain private paths; do not print them.
         message = str(error) if isinstance(error, ValueError) else type(error).__name__
         print("Native record failed: " + message, file=sys.stderr)
         return 2
+    summary_usage = record.get('usage', record['dispatch_usage'])
     print(json.dumps({"output": str(output), "verification": record["verification"]["status"],
-                      "usage_status": record["usage"]["status"], "usage_scope": record["usage"]["scope"],
+                      "usage_status": summary_usage["status"], "usage_scope": summary_usage["scope"],
                       "dispatch_usage_status": record['dispatch_usage']['status']}))
     return 1 if record["verification"]["status"] in ("fail", "unverified") else 0
 

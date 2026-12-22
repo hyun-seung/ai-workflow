@@ -96,7 +96,8 @@ def collect_turn(data, binding):
                             data['measurements'], data['inherited'], True, 'explicit_native_turn')
     if result['interval'] is not None:
         result['interval']['binding_line'] = result['interval'].pop('assignment_line')
-    if data.get('source_selection', {}).get('accounting_source') == 'token_usage_record':
+    if (data.get('source_selection', {}).get('accounting_source') == 'token_usage_record' or
+            data.get('accounting_source') == 'token_usage_record'):
         if not multi: return stop('selected_response_binding')
         result['source'] = 'codex.token_usage_record.cumulative_delta.v1'
         result['response_records'] = [dict(line=m['line'], time=m['time'], payload=m['response_record'])
@@ -179,9 +180,18 @@ def validate_worker_followup_binding(binding):
     validate_binding(dict(proxy, messages=[binding['assignment']]))
 
 
-def collect_worker_followup(data, binding, operation):
+def collect_worker_followup(data, binding, operation, *, accounting_source=None,
+                            operation_evidence=None, worker_snapshot_evidence=None):
     from completion_hook import operation_binding
     validate_worker_followup_binding(binding)
+    typed=data.get('accounting_source') == 'token_usage_record'
+    if typed:
+        if (accounting_source != 'token_usage_record' or not isinstance(operation_evidence,dict) or
+                operation_evidence.get('operation') != operation or operation_evidence.get('operation_id') != binding['operation_id'] or
+                worker_snapshot_evidence is None):
+            raise ValueError('worker_response_evidence_required')
+    elif any(v is not None for v in (accounting_source,operation_evidence,worker_snapshot_evidence)):
+        raise ValueError('accounting_source_mismatch')
     collection = operation['plan']['usage_collection']
     if (operation.get('state') not in ('bound', 'released') or operation['plan'].get('agent') != 'codex' or
             any(binding[k] != operation[k] for k in ('request_id', 'task_id', 'dispatch_id', 'run_id')) or
@@ -212,4 +222,7 @@ def collect_worker_followup(data, binding, operation):
         registered_actor_id=collection['actor_id'], project=binding['project'], source_path=binding['source_path'])
     usage.update(version=4, scope='worker_followup', role=binding['role'], dispatch_id=binding['dispatch_id'],
                  actor_id=binding['dispatch_id'], request_binding='explicit_worker_followup', assignment_provenance=provenance)
+    if typed:
+        from native_record import worker_response_usage
+        usage=worker_response_usage(data,target,usage,operation_evidence,worker_snapshot_evidence)
     return usage

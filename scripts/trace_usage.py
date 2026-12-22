@@ -44,21 +44,24 @@ def validate_usage(usage):
                 'dispatch_id', 'actor_id', 'session_id', 'source', 'measurement_key', 'measurements',
                 'issues', 'interval', 'baseline', 'final', 'increments', 'request_binding'}
     version = usage.get('version') if isinstance(usage, dict) else None
-    followup = type(version) is int and version == 4
+    worker_response = type(version) is int and version in (5, 6)
+    followup = type(version) is int and version in (4, 6)
     if followup:
         expected.update({'message_bindings', 'assignment_provenance'})
     turn = type(version) is int and version in (2, 3)
     response = isinstance(usage, dict) and usage.get('source') == RESPONSE_SOURCE
     if response:
         expected.add('response_records')
+    if worker_response:
+        expected.update({'assignment_provenance', 'worker_snapshot_evidence', 'response_origin'})
     if turn:
         expected.add('message_bindings' if version == 3 else 'message_sha256')
     if not isinstance(usage, dict) or set(usage) != expected:
         raise ValueError('Unsupported dispatch usage record')
     u = usage
-    if (type(u['version']) is not int or u['version'] not in ((2, 3) if turn else (4,) if followup else (1,)) or u['status'] != 'measured' or
+    if (type(u['version']) is not int or u['version'] not in ((2, 3) if turn else (4, 6) if followup else (1, 5)) or u['status'] != 'measured' or
             u['scope'] != ('native_turn' if turn else 'worker_followup' if followup else 'dispatch') or u['task_attributed'] is not True or u['issues'] != [] or
-            u['source'] not in (SOURCE, RESPONSE_SOURCE) or response and (not turn or version != 3) or u['request_binding'] != ('explicit_native_turn' if turn else 'explicit_worker_followup' if followup else 'explicit') or
+            u['source'] not in (SOURCE, RESPONSE_SOURCE) or response and version not in (3,5,6) or worker_response and not response or u['request_binding'] != ('explicit_native_turn' if turn else 'explicit_worker_followup' if followup else 'explicit') or
             not isinstance(u['role'], str) or u['role'] not in ROLE_IDS):
         raise ValueError('Usage must be measured and explicitly attributed')
     for key in ('request_id', 'task_id', 'actor_id', 'session_id'):
@@ -80,7 +83,7 @@ def validate_usage(usage):
         integer(interval[key], 1)
     if not interval['start_line'] < interval[binding] < interval['end_line']:
         raise ValueError('Invalid usage interval order')
-    if version in (3, 4):
+    if version in (3, 4, 6):
         messages = u['message_bindings']
         if not isinstance(messages, list) or not 1 <= len(messages) <= 1000:
             raise ValueError('Invalid usage message bindings')
@@ -138,12 +141,151 @@ def validate_usage(usage):
         if u['measurements'][key] is not None and totals[key] != u['measurements'][key]:
             raise ValueError('Usage does not match recorded increments')
 
-    if followup:
+    if followup or worker_response:
         validate_provenance(u)
+    if followup:
         if u['message_bindings'][-1]['line'] >= min([i['line'] for i in u['increments']] + [u['final']['line']]):
             raise ValueError('worker_followup_message_binding_mismatch')
-    if response:
+    if worker_response:
+        validate_worker_response_records(u)
+    elif response:
         validate_response_records(u)
+
+
+def canonical_path(value):
+    if (not isinstance(value,str) or not value or len(value)>4096 or not Path(value).is_absolute() or
+            str(Path(value)) != value or '..' in Path(value).parts):
+        raise ValueError('invalid_worker_evidence_path')
+
+
+def evidence_hash(value):
+    if not isinstance(value,str) or not re.fullmatch('[a-f0-9]{64}',value):
+        raise ValueError('invalid_worker_evidence_hash')
+
+
+def evidence_identity(value):
+    if not isinstance(value,dict) or set(value) != {'dev','ino','uid'}:
+        raise ValueError('invalid_worker_evidence_identity')
+    for v in value.values(): integer(v)
+
+
+def validate_snapshot_pin(pin):
+    from native_record import identifier
+    keys = set('version path sha256 bytes identity assignment operation_id operation_binding_sha256 registered_actor_id root_actor_id'.split())
+    if not isinstance(pin,dict) or set(pin) != keys or type(pin['version']) is not int or pin['version'] != 1:
+        raise ValueError('invalid_worker_snapshot_pin')
+    canonical_path(pin['path']); evidence_hash(pin['sha256']); evidence_hash(pin['operation_binding_sha256'])
+    if integer(pin['bytes'],1) > 8*1024*1024: raise ValueError('invalid_worker_snapshot_pin')
+    evidence_identity(pin['identity'])
+    a=pin['assignment']
+    if not isinstance(a,dict) or set(a) != {'task_id','dispatch_id','orca_session_id'}:
+        raise ValueError('invalid_worker_snapshot_pin')
+    for v in a.values(): identifier(v)
+    for k in ('operation_id','registered_actor_id','root_actor_id'): identifier(pin[k])
+    if pin['registered_actor_id'] == pin['root_actor_id']: raise ValueError('worker_response_owner_mismatch')
+
+
+def validate_worker_pin(u):
+    from lifecycle_io import digest
+    p=u['assignment_provenance']; pin=u['worker_snapshot_evidence']; validate_snapshot_pin(pin)
+    anchor=p['source_anchor']
+    if not isinstance(anchor,dict) or set(anchor) != {'sha256','bytes','end_line','identity'}:
+        raise ValueError('invalid_worker_source_anchor')
+    evidence_hash(anchor['sha256']); integer(anchor['bytes'],1); integer(anchor['end_line'],1); evidence_identity(anchor['identity'])
+    if (pin['assignment'] != {k:p['assignment'][k] for k in ('task_id','dispatch_id','orca_session_id')} or
+            pin['operation_id'] != p['operation_id'] or pin['operation_binding_sha256'] != digest(p['operation_binding']) or
+            any(pin[k] != p[k] for k in ('registered_actor_id','root_actor_id')) or
+            anchor['end_line'] != p['assignment']['line']):
+        raise ValueError('worker_snapshot_custody_mismatch')
+
+
+def validate_worker_metadata(record, u):
+    new=u['version'] in (5,6)
+    if not new:
+        if 'accounting_source' in record or 'worker_snapshot_evidence' in record:
+            raise ValueError('worker_snapshot_custody_mismatch')
+        return
+    if ('turn_usage' in record or record.get('accounting_source') != 'token_usage_record' or
+            record.get('worker_snapshot_evidence') != u['worker_snapshot_evidence']):
+        raise ValueError('worker_snapshot_custody_mismatch')
+    p=u['assignment_provenance']; source=record.get('source'); anchor=p['source_anchor']
+    if not isinstance(source,dict): raise ValueError('worker_source_mismatch')
+    evidence_hash(source.get('sha256')); evidence_identity(source.get('identity'))
+    canonical_path(source.get('path'))
+    if (record.get('project') != p['project'] or source['path'] != p['source_path'] or
+            source['identity'] != anchor['identity'] or integer(source.get('bytes'),1) < anchor['bytes'] or
+            integer(source.get('lines'),1) < max(anchor['end_line'],u['interval']['end_line']) or
+            source['bytes'] > 128*1024*1024):
+        raise ValueError('worker_source_mismatch')
+
+
+def validate_worker_response_records(u):
+    """Replay a genuine session prefix against its actual active boundaries."""
+    from native_record import ResponseSequence, TOKENS, timestamp, label
+    origin=u['response_origin']; records=u['response_records']; interval=u['interval']
+    if len(json.dumps(u,ensure_ascii=False,allow_nan=False).encode()) > 8*1024*1024:
+        raise ValueError('worker_metadata_limit')
+    if (not isinstance(origin,dict) or set(origin) != {'session','inherited','boundaries'} or
+            origin['inherited'] is not False or not isinstance(records,list) or not 1 <= len(records) <= 8193 or
+            not isinstance(origin['boundaries'],list) or not 2 <= len(origin['boundaries']) <= 16384):
+        raise ValueError('invalid_worker_response_origin')
+    meta=origin['session']
+    if (not isinstance(meta,dict) or set(meta) != {'id','source','originator','cli_version','line'} or
+            meta['id'] != u['session_id'] or meta['source'] != 'vscode' or meta['originator'] != 'orca_desktop' or
+            meta['cli_version'] is not None and label(meta['cli_version']) != meta['cli_version'] or
+            integer(meta['line'],1) >= interval['start_line']):
+        raise ValueError('invalid_worker_response_origin')
+    # Lists are individually ordered; merge by absolute source line, never synthesize starts.
+    entries=[]; previous=meta['line']
+    for b in origin['boundaries']:
+        if (not isinstance(b,dict) or set(b) != {'line','time','kind','turn_id'} or
+                b['kind'] not in ('task_started','task_complete','turn_aborted') or
+                integer(b['line'],1) <= previous or b['line'] > interval['end_line']):
+            raise ValueError('invalid_worker_response_boundary')
+        previous=b['line']; entries.append((b['line'],'boundary',b))
+    previous=meta['line']
+    for r in records:
+        if (not isinstance(r,dict) or set(r) != {'line','time','payload'} or
+                integer(r['line'],1) <= previous or r['line'] >= interval['end_line']):
+            raise ValueError('selected_response_order')
+        previous=r['line']; entries.append((r['line'],'response',r))
+    active=None; seen=set(); previous_line=meta['line']; previous_time=None; selected=[]; prior=[]
+    state=ResponseSequence(u['session_id']); selected_start=None; selected_end=None
+    for line,kind,row in sorted(entries,key=lambda v:v[0]):
+        t=timestamp(row['time'])
+        if line <= previous_line or t is None or previous_time is not None and t < previous_time:
+            raise ValueError('selected_response_order')
+        previous_line=line; previous_time=t
+        if kind == 'boundary':
+            from native_record import identifier
+            identifier(row['turn_id'])
+            if row['kind'] == 'task_started':
+                if active is not None or row['turn_id'] in seen: raise ValueError('invalid_worker_response_boundary')
+                active=row; seen.add(row['turn_id'])
+                if line == interval['start_line']: selected_start=row
+            else:
+                if active is None or active['turn_id'] != row['turn_id']: raise ValueError('invalid_worker_response_boundary')
+                if line == interval['end_line']: selected_end=row
+                active=None
+        else:
+            state.accept(row['payload'],active)
+            if line < interval['start_line']: prior.append(row)
+            else: selected.append(row)
+    if (active is not None or selected_start is None or selected_end is None or
+            selected_start['turn_id'] != interval['native_turn_id'] or selected_end['turn_id'] != interval['native_turn_id'] or
+            selected_end['kind'] != 'task_complete' or selected_start['time'] != interval['started_at'] or
+            selected_end['time'] != interval['finished_at'] or not selected):
+        raise ValueError('invalid_worker_response_boundary')
+    baseline=u['baseline']
+    expected=(dict(line=prior[-1]['line'],time=prior[-1]['time'],values={k:prior[-1]['payload']['thread_token_usage'][k] for k in TOKENS},method='prior_turn_counter')
+        if prior else dict(line=None,time=None,values=dict.fromkeys(TOKENS,0),method='zero_reconciled_with_first_usage'))
+    binding='binding_line' if u['version']==6 else 'assignment_line'
+    increments=[dict(line=r['line'],time=r['time'],values={k:r['payload']['usage'][k] for k in TOKENS})
+        for r in selected if r['payload']['usage']['total_tokens']]
+    if (baseline != expected or any(r['line'] <= interval[binding] or r['payload']['turn_id'] != interval['native_turn_id'] for r in selected) or
+            increments != u['increments'] or u['final'] != dict(line=selected[-1]['line'],time=selected[-1]['time'],
+                values={k:selected[-1]['payload']['thread_token_usage'][k] for k in TOKENS})):
+        raise ValueError('selected_response_reconciliation')
 
 
 def validate_response_records(u):
@@ -188,7 +330,10 @@ def validate_response_records(u):
 def validate_provenance(u):
     from native_record import identifier
     p = u['assignment_provenance']
-    if not isinstance(p, dict) or set(p) != set('assignment message_sha256 operation_id operation_binding registered_actor_id project source_path'.split()):
+    new = u['version'] in (5,6)
+    expected = set('assignment message_sha256 operation_id operation_binding registered_actor_id project source_path'.split())
+    if new: expected.update({'root_actor_id','source_anchor'})
+    if not isinstance(p, dict) or set(p) != expected:
         raise ValueError('invalid_worker_followup_provenance')
     a, op = p['assignment'], p['operation_binding']
     if not isinstance(a, dict) or set(a) != set('line context_line orca_session_id task_id dispatch_id'.split()):
@@ -196,7 +341,7 @@ def validate_provenance(u):
     for k in ('operation_id', 'registered_actor_id'): identifier(p[k])
     identifier(a['orca_session_id'])
     if (not isinstance(p['message_sha256'], str) or not re.fullmatch('[a-f0-9]{64}', p['message_sha256']) or
-            not integer(a['line'], 1) < u['interval']['start_line'] or
+            not (integer(a['line'], 1) == u['interval']['assignment_line'] if u['version'] == 5 else integer(a['line'], 1) < u['interval']['start_line']) or
             not integer(a['context_line'], 1) < a['line'] or u['role'] == 'coordinator' or
             any(a[k] != u[k] for k in ('task_id', 'dispatch_id')) or
             not isinstance(op, dict) or set(op) != set('request_id task_id dispatch_id run_id plan'.split())):
@@ -204,7 +349,10 @@ def validate_provenance(u):
     for k in ('request_id', 'task_id', 'dispatch_id'):
         if op[k] != u[k]: raise ValueError('worker_followup_operation_changed')
     identifier(op['run_id'])
-    plan = op['plan']; c = plan.get('usage_collection', {})
+    plan = op['plan']
+    if not isinstance(plan, dict): raise ValueError('worker_followup_operation_changed')
+    c = plan.get('usage_collection', {})
+    if not isinstance(c, dict): raise ValueError('worker_followup_operation_changed')
     if (plan.get('agent') != 'codex' or plan.get('project') != p['project'] or
             c.get('role') != u['role'] or c.get('actor_id') != p['registered_actor_id']):
         raise ValueError('worker_followup_operation_changed')
@@ -213,8 +361,20 @@ def validate_provenance(u):
         if not isinstance(v, str) or len(v) > 4096 or not Path(v).is_absolute() or str(Path(v)) != v or '..' in Path(v).parts:
             raise ValueError('invalid_worker_followup_provenance')
 
+    if new:
+        validate_worker_pin(u)
+
 
 def compatible_original(a, b):
+    if a.get('version') in (5,6) or b.get('version') in (5,6):
+        if a.get('version') not in (5,6) or b.get('version') not in (5,6): return False
+        validate_usage(a); validate_usage(b)
+        if a['assignment_provenance'] != b['assignment_provenance']:
+            return False
+        if any(a[k] != b[k] for k in ('request_id','task_id','dispatch_id','actor_id','session_id','role')): return False
+        if a['version'] == 5: return b['version'] == 6 and a['interval']['end_line'] < b['interval']['start_line']
+        if b['version'] == 5: return a['interval']['start_line'] > b['interval']['end_line']
+        return True
     if b.get('version') != 4: a, b = b, a
     if b.get('version') != 4: return False
     validate_usage(a); validate_usage(b)
@@ -234,6 +394,8 @@ def validate_event(row):
     if not isinstance(detail['task_title'], str) or not 1 <= len(detail['task_title'].strip()) <= 200:
         raise ValueError('Invalid usage task title')
     u = detail['usage']; validate_usage(u); ident(row.get('actor_id'))
+    if u['version'] in (5,6) and row['actor_id'] != u['worker_snapshot_evidence']['registered_actor_id']:
+        raise ValueError('worker_response_owner_mismatch')
     if (row['id'] != event_id(u['measurement_key']) or row['request_id'] != u['request_id'] or
             row['source'] != 'trace.native-usage' or row['source_id'] != u['measurement_key'] or
             row['time'] != stamp(u['interval']['finished_at'])):
@@ -286,7 +448,7 @@ def validate_owner_legacy(legacy, usage, *, strict_original=False):
         return
     if usage.get('source') == RESPONSE_SOURCE and legacy.get('source') != RESPONSE_SOURCE:
         raise ValueError('Legacy source needs explicit reconciliation')
-    if usage.get('version') == 4 and compatible_original(legacy, usage):
+    if usage.get('version') in (4,6) and compatible_original(legacy, usage):
         reject_physical_conflict(legacy, usage)
         return
     if strict_original and legacy.get('version') == 1 and usage.get('version') == 1:
@@ -339,7 +501,16 @@ def validate_store(store, row):
             raise ValueError('Physical usage owner mismatch')
         reject_physical_conflict(other, u)
     actor = json.loads(store.db.execute("SELECT body FROM records WHERE kind='actor' AND id=?", (row['actor_id'],)).fetchone()[0])
-    if u['source'] == RESPONSE_SOURCE and (actor['request_id'] != u['request_id'] or actor['role'] != 'coordinator'):
+    if u['version'] in (5,6):
+        p = u['worker_snapshot_evidence']
+        root = store.db.execute("SELECT body FROM records WHERE kind='actor' AND id=?", (p['root_actor_id'],)).fetchone()
+        root = json.loads(root[0]) if root else {}
+        if (row['actor_id'] != p['registered_actor_id'] or actor.get('request_id') != u['request_id'] or
+                actor.get('role') != u['role'] or actor.get('environment') != 'orca' or actor.get('provider') != 'codex' or
+                actor.get('parent_id') != p['root_actor_id'] or root.get('request_id') != u['request_id'] or
+                root.get('role') != 'coordinator' or root.get('parent_id') is not None):
+            raise ValueError('worker_response_owner_mismatch')
+    elif u['source'] == RESPONSE_SOURCE and (actor['request_id'] != u['request_id'] or actor['role'] != 'coordinator'):
         raise ValueError('selected_response_owner')
     if u['scope'] == 'native_turn' and (actor.get('parent_id') is not None or row['actor_id'] != u['actor_id']):
         raise ValueError('Coordinator turn requires its explicitly bound root actor')
@@ -376,6 +547,16 @@ def validate_evidence(store, row):
         raise ValueError('Invalid usage input hash')
     if not isinstance(row.get('input_path'), str) or len(row['input_path']) > 4096:
         raise ValueError('Invalid usage input path')
+    u = observation['detail']['usage']; validate_usage(u)
+    if 'worker_snapshot_evidence' in row or 'accounting_source' in row:
+        if (u['version'] not in (5,6) or row.get('accounting_source') != 'token_usage_record' or
+                row.get('worker_snapshot_evidence') != u['worker_snapshot_evidence']):
+            raise ValueError('worker_snapshot_custody_mismatch')
+    if u['version'] in (5,6) and 'native_source' in row:
+        source = row['native_source']
+        if (not isinstance(source,dict) or source.get('path') != u['assignment_provenance']['source_path'] or
+                not isinstance(source.get('sha256'),str) or not re.fullmatch('[a-f0-9]{64}',source['sha256'])):
+            raise ValueError('worker_source_mismatch')
 
 
 def unique(pairs):
@@ -405,7 +586,10 @@ def import_usage(store, filename, actor_id=None, task_title=None):
     if ('dispatch_usage' in record) == ('turn_usage' in record):
         raise ValueError('Exactly one usage record is required')
     u = record.get('turn_usage') if 'turn_usage' in record else record['dispatch_usage']; validate_usage(u)
-    owner = ident(actor_id if actor_id is not None else u['assignment_provenance']['registered_actor_id'] if u['version'] == 4 else u['actor_id'])
+    validate_worker_metadata(record, u)
+    owner = ident(actor_id if actor_id is not None else u['assignment_provenance']['registered_actor_id'] if u['version'] in (4,5,6) else u['actor_id'])
+    if u['version'] in (5,6) and owner != u['worker_snapshot_evidence']['registered_actor_id']:
+        raise ValueError('worker_response_owner_mismatch')
     detail = dict(version=1, task_title=task_title if task_title is not None else u['task_id'], usage=copy.deepcopy(u))
     event = dict(id=event_id(u['measurement_key']), request_id=u['request_id'], actor_id=owner, kind='usage',
                  source='trace.native-usage', source_id=u['measurement_key'], time=stamp(u['interval']['finished_at']),
@@ -424,7 +608,7 @@ def import_usage(store, filename, actor_id=None, task_title=None):
                     input_sha256=hashlib.sha256(raw).hexdigest(), native_source=origin,
                     actor_mapping='explicit' if actor_id is not None else 'native_turn_actor' if u['scope'] == 'native_turn' else 'native_dispatch_actor')
     from trace_profiles import build as build_profile
-    profile = None if u['version'] == 4 else build_profile(record, event, path, raw)
+    profile = None if u['version'] in (4,5,6) else build_profile(record, event, path, raw)
     store.import_bundle(dict(schema_version=1, requests=[], actors=[],
                             events=[event] + ([profile[0]] if profile else []),
                             collections=[evidence] + ([profile[1]] if profile else [])))

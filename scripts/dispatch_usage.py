@@ -10,12 +10,18 @@ PRIMARY = ('input_tokens', 'output_tokens')
 
 
 def collect(session_id, target, assignments, boundaries, measurements, user_lines,
-            request_id=None, role=None, inherited=False, *, selected_interval=None):
+            request_id=None, role=None, inherited=False, *, selected_interval=None, accounting_source=None):
+    if accounting_source not in (None,'token_usage_record'):
+        raise ValueError('invalid_accounting_source')
+    if any(('response_record' in m) != (accounting_source == 'token_usage_record') for m in measurements):
+        raise ValueError('accounting_source_mismatch')
     result = dict(version=1, status='unavailable', scope='dispatch', task_attributed=False,
                   request_id=request_id, role=role, task_id=target['task_id'],
                   dispatch_id=target['dispatch_id'], actor_id=target['dispatch_id'], session_id=session_id,
                   source='codex.token_count.cumulative_delta.v1', measurement_key=None,
                   measurements={}, issues=[], interval=None, baseline=None, final=None, increments=[])
+    if accounting_source == 'token_usage_record':
+        result.update(version=5,source='codex.token_usage_record.cumulative_delta.v1')
 
     def stop(reason):
         result['issues'] = [reason]

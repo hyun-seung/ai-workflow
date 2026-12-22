@@ -17,6 +17,137 @@ from test_dispatch_usage import boundary, count
 from test_native_record import assigned, context
 
 
+class WorkerResponseRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        from test_completion_hook import WorkerResponseHookTests
+        self.h=WorkerResponseHookTests('test_first_durable_pin_and_programmatic_replay')
+        self.h.setUp();self.addCleanup(self.h.doCleanups)
+
+    def status(self):return recovery.inspect(self.h.config_now(),'sample-request')
+    def retry(self):
+        path,_=self.h.receipt()
+        return recovery.retry(self.h.config_now(),'example',path.name.removesuffix('.receipt.json'))
+
+    def assert_verified_status(self,workers):
+        before=self.h.saved_state();status=self.status()
+        result=subprocess.run([sys.executable,recovery.__file__,'--config',str(self.h.config_path),
+            'status','--request-id','sample-request'],capture_output=True,text=True,timeout=15)
+        self.assertEqual(result.returncode,0,(result.stdout,result.stderr))
+        for observed in (status,json.loads(result.stdout)):
+            self.assertEqual(observed['status'],'observed_receipts_verified')
+            self.assertEqual(observed['request_status'],'observed_receipts_verified')
+            self.assertEqual(observed['coverage_summary']['verified_worker_receipts'],workers)
+            self.assertEqual(observed['coverage_summary']['recorded_coordinator_turns'],0)
+            self.assertEqual(observed['coordinator_observation_errors'],[])
+            if 'usage_forward' in self.h.f.operation['plan']:
+                self.assertEqual(observed['operations'][0]['original_stop_status'],'verified')
+        self.assertEqual(before,self.h.saved_state())
+
+    def test_valid_v5_aggregate_api_and_status_cli(self):
+        self.h.run_collect();self.assert_verified_status(1)
+
+    def test_valid_original_v5_authorized_v6_aggregate_api_and_status_cli(self):
+        self.h.opt_forward();self.h.run_collect();self.h.payload['turn_id']='turn_two';self.h.run_collect()
+        self.assertEqual({e['detail']['usage']['version'] for e in self.h.usage()},{5,6})
+        self.assert_verified_status(2)
+
+    def test_worker_coverage_refuses_owner_root_operation_and_downgrade(self):
+        self.h.run_collect();event=self.h.usage()[0]
+        operations=recovery.catalog(self.h.config_now())
+        def coverage(ops):return recovery.coordinator_coverage(self.h.store,{'sample-request'},ops)
+        self.assertEqual(coverage(operations),(0,[]))
+        for drift in ('owner','root','operation','downgrade'):
+            with self.subTest(drift=drift):
+                ops=copy.deepcopy(operations);bad=copy.deepcopy(event)
+                if drift in ('owner','root'):
+                    aid='sample-worker' if drift=='owner' else bad['detail']['usage']['worker_snapshot_evidence']['root_actor_id']
+                    original=self.h.store.db.execute("SELECT body FROM records WHERE kind='actor' AND id=?",(aid,)).fetchone()[0]
+                    actor=json.loads(original);actor['role']='frontend'
+                    with self.h.store.db:self.h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id=?",(json.dumps(actor),aid))
+                elif drift=='operation':ops['example']['operation']['run_id']='changed'
+                else:
+                    bad['detail']['usage']['version']=1
+                    with self.h.store.db:self.h.store.db.execute("UPDATE records SET body=? WHERE kind='event' AND id=?",(json.dumps(bad),event['id']))
+                before=self.h.saved_state();count,errors=coverage(ops)
+                self.assertEqual(count,0);self.assertEqual([e['event_id'] for e in errors],[event['id']])
+                self.assertEqual(before,self.h.saved_state())
+                if drift in ('owner','root'):
+                    with self.h.store.db:self.h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id=?",(original,aid))
+                elif drift=='downgrade':
+                    with self.h.store.db:self.h.store.db.execute("UPDATE records SET body=? WHERE kind='event' AND id=?",(json.dumps(event),event['id']))
+
+    def test_interruption_after_pin_intent_metadata_and_db_retries_once(self):
+        from test_completion_hook import WorkerResponseHookTests
+        for point in ('pin','intent','metadata','db'):
+            h=WorkerResponseHookTests('test_first_durable_pin_and_programmatic_replay');h.setUp()
+            self.addCleanup(h.doCleanups);original=hook.bounded_save;append=hook.append_usage;fired=[]
+            def save(path,value,project):
+                result=original(path,value,project)
+                match=(point=='pin' and str(path).endswith('.receipt.json') and 'snapshot' not in value or
+                       point=='intent' and str(path).endswith('.receipt.json') and 'snapshot' in value or
+                       point=='metadata' and str(path).endswith('.metadata.json'))
+                if match and not fired:fired.append(True);raise RuntimeError('bounded_interruption')
+                return result
+            def commit(*args):
+                result=append(*args)
+                if point=='db' and not fired:fired.append(True);raise RuntimeError('bounded_interruption')
+                return result
+            with self.subTest(point=point),patch.object(hook,'bounded_save',side_effect=save),patch.object(hook,'append_usage',side_effect=commit):
+                with self.assertRaises(RuntimeError):h.run_collect()
+            self.assertTrue(fired);path,row=h.receipt()
+            self.assertEqual(row['version'],2);pin=row['worker_snapshot_evidence']
+            if point!='db':self.assertFalse(h.usage())
+            if point=='pin':self.assertNotIn('snapshot',row);self.assertFalse(list(Path(h.config['directory']).glob('*.metadata.json')))
+            result=recovery.retry(h.config_now(),'example',path.name.removesuffix('.receipt.json'))
+            self.assertEqual(result['outcome'],'collected');self.assertEqual(h.receipt()[1]['worker_snapshot_evidence'],pin)
+            before=h.rows();self.assertTrue(h.run_collect(worker_snapshot=None)['replay']);self.assertEqual(before,h.rows())
+            self.assertEqual(len(h.usage()),1)
+
+    def test_no_effects_before_first_pin_and_missing_fresh_snapshot_refuses(self):
+        before=self.h.rows()
+        with patch.object(hook,'bounded_save',side_effect=RuntimeError('before_pin')):
+            with self.assertRaises(RuntimeError):self.h.run_collect()
+        self.assertEqual(before,self.h.rows());self.assertFalse(list(Path(self.h.config['directory']).glob('*.metadata.json')))
+        with self.assertRaises(ValueError):self.h.run_collect(worker_snapshot=None)
+        self.assertEqual(before,self.h.rows())
+
+    def test_pending_and_collected_status_freshly_refuse_snapshot_native_and_registration_drift(self):
+        self.h.run_collect();self.assertEqual(self.status()['counts']['collected'],1)
+        before=self.h.rows();raw=self.h.f.snapshot.read_bytes()
+        self.h.f.snapshot.chmod(0o644)
+        self.assertEqual(self.status()['counts']['needs_attention'],1)
+        with self.assertRaises(ValueError):self.retry()
+        self.h.f.snapshot.chmod(0o600)
+        self.assertEqual(self.status()['counts']['collected'],1)
+        original=copy.deepcopy(self.h.f.rows)
+        self.h.f.rows[2]['payload']['model']='changed';self.h.f.save()
+        self.assertEqual(self.status()['counts']['needs_attention'],1)
+        with self.assertRaises(ValueError):self.retry()
+        self.h.f.rows=original;self.h.f.save()
+        self.h.f.operation['run_id']='changed';self.h.write_ledger()
+        self.assertEqual(self.status()['counts']['needs_attention'],1)
+        self.assertEqual(before,self.h.rows())
+
+    def test_collected_receipt_downgrade_and_current_owner_drift_refuse_status(self):
+        self.h.run_collect();path,row=self.h.receipt();before=self.h.rows()
+        self.assertTrue(self.status()['recovery_plan']['source_reads'])
+        downgraded={k:v for k,v in row.items() if k not in ('accounting_source','worker_snapshot_evidence')}
+        downgraded['version']=1;self.h.write(path,downgraded)
+        self.assertEqual(self.status()['counts']['needs_attention'],1)
+        self.h.write(path,row)
+        original=self.h.store.db.execute("SELECT body FROM records WHERE kind='actor' AND id='sample-worker'").fetchone()[0]
+        for key,value in [('provider','foreign'),('role','frontend'),('parent_id','sample-worker')]:
+            actor=json.loads(original);actor[key]=value
+            with self.h.store.db:
+                self.h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-worker'",(json.dumps(actor),))
+            with self.subTest(key=key):
+                self.assertEqual(self.status()['counts']['needs_attention'],1)
+                with self.assertRaises(ValueError):self.h.run_collect()
+        with self.h.store.db:
+            self.h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-worker'",(original,))
+        self.assertEqual(before,self.h.rows())
+
+
 class RecoveryTests(unittest.TestCase):
     def test_opted_original_saved_record_rejects_current_ownership_and_config_drift(self):
         for pending in (False, True):

@@ -16,6 +16,141 @@ from trace_usage import import_usage, event_id
 FIXTURES = Path(__file__).parent / 'fixtures' / 'traces'
 
 
+class WorkerResponseImportTests(unittest.TestCase):
+    def setUp(self):
+        from test_native_record import WorkerResponseFixture
+        self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.f=WorkerResponseFixture(self.tmp.name)
+        self.bundle=load_bundle(FIXTURES/'sample.json')
+        self.bundle['actors'][1].update(role='backend',provider='codex')
+        self.record=self.f.record(); self.later=self.f.record(True)
+        self.store=self.fresh('one')
+
+    def fresh(self,name,register=True):
+        store=Store(self.f.private/(name+'.sqlite3')); self.addCleanup(store.close)
+        if register: store.import_bundle(self.bundle)
+        return store
+
+    def write(self,record):
+        path=self.f.private/'input.json';path.write_text(json.dumps(record));return path
+
+    def observe(self,record=None,**kwargs):
+        return import_usage(self.store,self.write(self.record if record is None else record),**kwargs)
+
+    def rows(self,store=None):
+        store=store or self.store
+        return (store.db.execute('SELECT * FROM records ORDER BY kind,id').fetchall(),
+                store.db.execute('SELECT * FROM collections ORDER BY id').fetchall())
+
+    def test_original_followup_import_both_orders_and_exact_replay(self):
+        for reverse in (False,True):
+            store=self.fresh('order'+str(reverse))
+            for record in ([self.later,self.record] if reverse else [self.record,self.later]):
+                import_usage(store,self.write(record))
+            before=self.rows(store)
+            for record in (self.record,self.later): import_usage(store,self.write(record))
+            self.assertEqual(before,self.rows(store))
+            events=[e for e in store.request('sample-request')['events'] if e['kind']=='usage']
+            self.assertEqual(sum(e['detail']['usage']['measurements']['total_tokens'] for e in events),180)
+            self.assertEqual({e['actor_id'] for e in events},{'sample-worker'})
+
+    def test_event_only_restore_retains_pin_json_and_jsonl(self):
+        self.observe();self.observe(self.later)
+        data=self.store.request('sample-request')
+        bundle=dict(schema_version=1,requests=data['requests'],actors=data['actors'],events=data['events'],collections=[])
+        for suffix in ('json','jsonl'):
+            path=self.f.private/('export.'+suffix)
+            if suffix=='json':path.write_text(json.dumps(bundle))
+            else:
+                rows=[dict(schema_version=1,type=k,record=r) for k,items in [('request',bundle['requests']),('actor',bundle['actors']),('event',bundle['events'])] for r in items]
+                path.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            target=self.fresh('restore'+suffix,False)
+            target.import_bundle(load_bundle(path)); before=self.rows(target)
+            target.import_bundle(load_bundle(path)); self.assertEqual(before,self.rows(target))
+            event=next(e for e in target.request('sample-request')['events'] if e['kind']=='usage')
+            self.assertIn('worker_snapshot_evidence',event['detail']['usage'])
+
+    def test_metadata_pin_family_and_owner_refusals_preserve_prior_rows(self):
+        before=self.rows()
+        def change(record,kind):
+            u=record['dispatch_usage']
+            if kind=='top':record.pop('worker_snapshot_evidence')
+            elif kind=='nested':u.pop('worker_snapshot_evidence')
+            elif kind=='both':record.pop('worker_snapshot_evidence');u.pop('worker_snapshot_evidence')
+            elif kind=='family':record['accounting_source']='token_count'
+            elif kind=='unequal':record['worker_snapshot_evidence']=dict(record['worker_snapshot_evidence'],bytes=record['worker_snapshot_evidence']['bytes']+1)
+            elif kind=='downgrade':u['version']=1;u['source']='codex.token_count.cumulative_delta.v1'
+            elif kind=='turn':record['turn_usage']=record.pop('dispatch_usage')
+            elif kind=='project':record['project']='/fictional/elsewhere'
+            elif kind=='source':record['source']['identity']['ino']+=1
+        for kind in ('top','nested','both','family','unequal','downgrade','turn','project','source'):
+            record=copy.deepcopy(self.record); change(record,kind)
+            with self.subTest(kind=kind),self.assertRaises(ValueError):self.observe(record)
+            self.assertEqual(before,self.rows())
+        with self.assertRaises(ValueError):self.observe(actor_id='sample-coordinator')
+        self.assertEqual(before,self.rows())
+
+    def test_generic_pin_provenance_owner_and_collection_refusals_are_atomic(self):
+        self.observe();data=self.store.request('sample-request')
+        event=next(e for e in data['events'] if e['kind']=='usage')
+        for kind in ('strip','version','assignment','operation','root','origin','anchor','owner'):
+            target=self.fresh('bad'+kind); before=self.rows(target); bad=copy.deepcopy(event);u=bad['detail']['usage']
+            if kind=='strip':u.pop('worker_snapshot_evidence')
+            elif kind=='version':u['version']=1
+            elif kind=='assignment':u['worker_snapshot_evidence']['assignment']['orca_session_id']='orca_session_id:other'
+            elif kind=='operation':u['worker_snapshot_evidence']['operation_binding_sha256']='0'*64
+            elif kind=='root':u['worker_snapshot_evidence']['root_actor_id']='sample-worker'
+            elif kind=='origin':u['response_origin']['inherited']=True
+            elif kind=='anchor':u['assignment_provenance']['source_anchor']['end_line']+=1
+            else:bad['actor_id']='sample-coordinator'
+            bad.pop('detail_sha256',None)
+            with self.subTest(kind=kind),self.assertRaises(ValueError):
+                target.import_bundle(dict(schema_version=1,requests=[],actors=[],events=[bad]))
+            self.assertEqual(before,self.rows(target))
+        collection=next(c for c in data['collections'] if c['source']=='trace.native-usage-evidence')
+        pin=event['detail']['usage']['worker_snapshot_evidence']
+        for kind in ('valid','missing-family','missing-pin','unequal','path'):
+            target=self.fresh('collection'+kind); before=self.rows(target)
+            c=dict(collection,accounting_source='token_usage_record',worker_snapshot_evidence=copy.deepcopy(pin))
+            if kind=='missing-family':c.pop('accounting_source')
+            elif kind=='missing-pin':c.pop('worker_snapshot_evidence')
+            elif kind=='unequal':c['worker_snapshot_evidence']['bytes']+=1
+            elif kind=='path':c['native_source']=dict(path='/fictional/changed',sha256='0'*64)
+            payload=dict(schema_version=1,requests=[],actors=[],events=[event],collections=[c])
+            if kind=='valid':target.import_bundle(payload)
+            else:
+                with self.assertRaises(ValueError):target.import_bundle(payload)
+                self.assertEqual(before,self.rows(target))
+
+    def test_three_turn_prefix_and_legacy_conflicts_in_both_actor_orders(self):
+        from test_dispatch_usage import boundary
+        from test_native_record import context,event
+        self.f.rows += [boundary('task_started','turn_three'),context(),
+            event('response_item',dict(role='user',content=[],internal_chat_message_metadata_passthrough=dict(turn_id='turn_three'))),
+            self.f.response('three','turn_three',(50,10,0,0),(200,40,90,7)),boundary('task_complete','turn_three')]
+        self.f.save();args=self.f.args(True);args['followup_binding']['native_turn_id']='turn_three'
+        import native_record as nr
+        data=nr.read_session(self.f.project,self.f.source,'session_example')
+        user=data['user_lines'][-1];args['followup_binding']['messages']=[dict(line=user['line'],sha256=user['content_sha256'])]
+        third=nr.inspect_session(**args)
+        for record in (self.record,self.later,third):self.observe(record)
+        self.assertEqual(len(third['dispatch_usage']['response_records']),3)
+        before=self.rows();bad=copy.deepcopy(third);bad['dispatch_usage']['response_records'].pop(0)
+        with self.assertRaises(ValueError):self.observe(bad)
+        self.assertEqual(before,self.rows())
+        legacy=load_bundle(FIXTURES/'native-usage.json')['dispatch_usage']
+        legacy_actor=copy.deepcopy(self.bundle['actors'][1]);legacy_actor.update(id='legacy-worker',usage=legacy)
+        for first in (False,True):
+            target=self.fresh('legacy'+str(first));actor_bundle=dict(schema_version=1,requests=[],actors=[legacy_actor],events=[])
+            if first:target.import_bundle(actor_bundle)
+            else:import_usage(target,self.write(self.record))
+            before=self.rows(target)
+            with self.assertRaises(ValueError):
+                if first:import_usage(target,self.write(self.record))
+                else:target.import_bundle(actor_bundle)
+            self.assertEqual(before,self.rows(target))
+
+
 class TraceUsageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)

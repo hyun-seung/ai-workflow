@@ -156,6 +156,155 @@ class SelectedReaderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'selected_source_limit'):self.read()
 
 
+class WorkerResponseFixture:
+    """Small fictional full-source fixture shared by worker custody tests."""
+    def __init__(self, root):
+        from test_dispatch_usage import boundary, count
+        self.root = Path(root).resolve()
+        self.project = self.root / 'project'; self.project.mkdir(exist_ok=True)
+        self.private = self.root / 'private'; self.private.mkdir(mode=0o700, exist_ok=True)
+        self.source = self.root / 'session.jsonl'
+        self.snapshot = self.private / 'worker.json'
+        self.snapshot.write_text(json.dumps(dict(ok=True, result=dict(
+            dispatch=dict(id='ctx_example', taskId='task_example', processIncarnation='structured:example'),
+            worker=dict(dispatchId='ctx_example', startOptions=dict(launch=dict(
+                requested=dict(agent='codex', model=None, effort=None))))))))
+        self.snapshot.chmod(0o600)
+        self.operation = dict(state='bound', request_id='sample-request', task_id='task_example',
+            dispatch_id='ctx_example', run_id='run_example', plan=dict(project=str(self.project),
+            agent='codex', usage_collection=dict(role='backend', actor_id='sample-worker', task_title='Synthetic usage')))
+        self.evidence = dict(operation_id='example', operation=self.operation, root_actor_id='sample-coordinator')
+        self.rows = [event('session_meta', dict(id='session_example', cwd=str(self.project), source='vscode', originator='orca_desktop')),
+            boundary('task_started'), context(), assigned(), count((999,99,0,0)),
+            self.response('one', 'turn_one', (100,20,70,5), (100,20,70,5)), boundary('task_complete'),
+            boundary('task_started','turn_two'), context(),
+            event('response_item',dict(role='user',content=[dict(type='input_text',text='Synthetic later work')],
+                internal_chat_message_metadata_passthrough=dict(turn_id='turn_two'))),
+            self.response('two','turn_two',(50,10,20,2),(150,30,90,7)), boundary('task_complete','turn_two')]
+        self.save()
+
+    @staticmethod
+    def response(rid, turn, usage, total):
+        def values(v):
+            i,o,c,r=v
+            return dict(input_tokens=i,output_tokens=o,cached_input_tokens=c,reasoning_output_tokens=r,
+                        total_tokens=i+o,cache_write_input_tokens=0)
+        return event('token_usage_record',dict(thread_id='session_example',session_id='session_example',
+            turn_id=turn,root_turn_id=turn,response_id=rid,usage=values(usage),turn_token_usage=values(usage),
+            thread_token_usage=values(total)))
+
+    def save(self):
+        self.source.write_text(''.join(json.dumps(r)+'\n' for r in self.rows))
+        self.source.chmod(0o644)
+
+    def args(self, followup=False):
+        import native_record as nr
+        args = dict(project=str(self.project), session_file=str(self.source), session_id='session_example',
+            task_id='task_example',dispatch_id='ctx_example',request_id='sample-request',role='backend',
+            worker_snapshot=str(self.snapshot),accounting_source='token_usage_record',operation_evidence=self.evidence)
+        if followup:
+            data=nr.read_session(self.project,self.source,'session_example')
+            a=data['assignments'][0]; users=data['user_lines']
+            args['followup_binding']=dict(schema_version=1,kind='worker_followup',scope='single_work',
+                operation_id='example',request_id='sample-request',task_id='task_example',dispatch_id='ctx_example',
+                run_id='run_example',actor_id='sample-worker',role='backend',project=str(self.project),
+                source_path=str(self.source),session_id='session_example',native_turn_id='turn_two',
+                assignment=dict(line=a['line'],sha256=users[0]['content_sha256']),
+                messages=[dict(line=users[1]['line'],sha256=users[1]['content_sha256'])])
+        else:
+            args['selected_interval']=dict(native_turn_id='turn_one',start_line=2,assignment_line=4,end_line=7)
+        return args
+
+    def record(self, followup=False):
+        import native_record as nr
+        return nr.inspect_session(**self.args(followup))
+
+
+class WorkerResponseTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.f=WorkerResponseFixture(self.tmp.name)
+
+    def test_explicit_original_and_followup(self):
+        for later,version,total in [(False,5,120),(True,6,60)]:
+            with self.subTest(later=later):
+                record=self.f.record(later); u=record['dispatch_usage']
+                self.assertEqual((u['version'],u['status'],u['measurements']['total_tokens']),(version,'measured',total))
+                self.assertEqual(u['worker_snapshot_evidence'],record['worker_snapshot_evidence'])
+                self.assertEqual(u['assignment_provenance']['registered_actor_id'],'sample-worker')
+                self.assertEqual(record.get('usage',{}).get('status','unavailable'),'unavailable')
+
+    def test_original_legacy_last_usage_unavailable_is_retained(self):
+        self.f.rows[4]['payload']['info']['last_token_usage']=None; self.f.save()
+        args=self.f.args(); [args.pop(k) for k in ('accounting_source','operation_evidence','worker_snapshot')]
+        import native_record as nr
+        self.assertEqual(nr.inspect_session(**args)['dispatch_usage']['issues'],['last_usage_unavailable'])
+
+    def test_explicit_cli_original_and_followup(self):
+        for later in (False,True):
+            args=self.f.args(later); argv=[]
+            for key,value in args.items():
+                if isinstance(value,dict):
+                    path=self.f.private/(key+'.json');path.write_text(json.dumps(value));value=str(path)
+                argv += ['--'+key.replace('_','-'),value]
+            output=self.f.private/('followup.json' if later else 'original.json')
+            result=subprocess.run([sys.executable,nr.__file__,*argv,'--output',str(output)],capture_output=True,text=True,timeout=10)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(json.loads(output.read_text())['dispatch_usage']['version'],6 if later else 5)
+
+    def test_response_counter_identity_chronology_and_origin_refusals(self):
+        original=copy.deepcopy(self.f.rows)
+        for kind in ('bool','negative','unsafe','sum','subset','cache-write','detail','cumulative','identity','duplicate','time','boundary','inherited','routing','open','aborted'):
+            self.f.rows=copy.deepcopy(original);p=self.f.rows[5]['payload']
+            if kind=='bool':p['usage']['input_tokens']=True
+            elif kind=='negative':p['usage']['output_tokens']=-1
+            elif kind=='unsafe':p['usage']['total_tokens']=2**53
+            elif kind=='sum':p['usage']['total_tokens']+=1
+            elif kind=='subset':p['usage']['reasoning_output_tokens']=21
+            elif kind=='cache-write':p['usage']['cache_write_input_tokens']=31
+            elif kind=='detail':p['turn_token_usage']['cached_input_tokens']-=1
+            elif kind=='cumulative':p['thread_token_usage']['input_tokens']+=1;p['thread_token_usage']['total_tokens']+=1
+            elif kind=='identity':p['session_id']='foreign'
+            elif kind=='duplicate':self.f.rows.insert(6,copy.deepcopy(self.f.rows[5]))
+            elif kind=='time':self.f.rows[5]['timestamp']=None
+            elif kind=='boundary':self.f.rows[1]['timestamp']=None
+            elif kind=='inherited':self.f.rows[0]['payload']['forked_from_id']='foreign'
+            elif kind=='routing':self.f.rows.insert(4,event('response_item',dict(role='user',content=[])))
+            elif kind=='open':self.f.rows=self.f.rows[:6]
+            else:self.f.rows[6]['payload']['type']='turn_aborted'
+            self.f.save()
+            with self.subTest(kind=kind),self.assertRaises(ValueError):self.f.record()
+
+    def test_snapshot_private_input_identity_and_json_refusals(self):
+        raw=self.f.snapshot.read_bytes()
+        for kind in ('identity','agent','nonprivate','duplicate','nonfinite','deep','hardlink','symlink'):
+            self.f.snapshot.unlink(missing_ok=True);self.f.snapshot.write_bytes(raw);self.f.snapshot.chmod(0o600)
+            if kind in ('identity','agent'):
+                row=json.loads(raw)
+                if kind=='identity':row['result']['dispatch']['processIncarnation']='structured:foreign'
+                else:row['result']['worker']['startOptions']['launch']['requested']['agent']='foreign'
+                self.f.snapshot.write_text(json.dumps(row))
+            elif kind=='nonprivate':self.f.snapshot.chmod(0o644)
+            elif kind=='duplicate':self.f.snapshot.write_text('{"ok":true,"ok":true}')
+            elif kind=='nonfinite':self.f.snapshot.write_text('{"ok":NaN}')
+            elif kind=='deep':self.f.snapshot.write_text('['*66+'0'+']'*66)
+            elif kind=='hardlink':
+                import os
+                os.link(self.f.snapshot,self.f.private/'hardlink')
+            elif kind=='symlink':
+                real=self.f.private/'real';self.f.snapshot.rename(real);self.f.snapshot.symlink_to(real)
+            with self.subTest(kind=kind),self.assertRaises((ValueError,OSError)):self.f.record()
+
+    def test_new_cli_argument_errors_keep_values_private(self):
+        secret='PRIVATE_WORKER_ARGUMENT'
+        base=[sys.executable,nr.__file__]
+        for option in ('--accounting-source','--accounting-source='+secret,'--accounting-sour'):
+            argv=[option] if '=' in option else [option,secret]
+            result=subprocess.run(base+argv,capture_output=True,text=True,timeout=10)
+            self.assertEqual(result.returncode,2);self.assertEqual(result.stderr,'Invalid command arguments.\n')
+            self.assertNotIn(secret,result.stderr)
+
+
 class NativeRecordTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

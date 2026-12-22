@@ -11,7 +11,7 @@ import sys
 import completion_hook as hook
 from lifecycle_io import digest, locked, now, private_file, read_json, save
 from native_record import identifier
-from trace_store import Store, stamp
+from trace_store import Store
 from trace_usage import event_id, validate_usage, validate_event
 
 MAX_ITEMS = 1000
@@ -54,7 +54,8 @@ def receipt(config, key):
         raise ValueError('invalid_receipt_key')
     path = private_file(Path(config['directory']) / (key + '.receipt.json'), config['project'])
     row = read_json(path); hook.bounded_json(row)
-    if (not isinstance(row, dict) or type(row.get('version')) is not int or row['version'] != 1 or
+    hook.validate_response_receipt(row)
+    if (not isinstance(row, dict) or type(row.get('version')) is not int or row['version'] not in (1,2) or
             row.get('status') not in {'pending', 'collected'} or not isinstance(row.get('binding'), dict) or
             set(row['binding']) != {'config', 'event'} or row['binding']['config'] != hook.measurement_config(config)):
         raise ValueError('recovery_receipt_binding_mismatch')
@@ -82,35 +83,30 @@ def collected(config, key, row, op, store):
     if not isinstance(record, dict): raise ValueError('invalid_saved_metadata')
     usage = record.get('dispatch_usage')
     validate_usage(usage)
-    if 'usage_forward' in op['plan'] or usage['version'] == 4:
+    if (usage['version'] in (5,6)) != (row['version']==2): raise ValueError('worker_receipt_downgrade')
+    from trace_usage import validate_worker_metadata
+    validate_worker_metadata(record,usage)
+    if row['version']==2:
+        hook.saved_record(config,row['binding']['event'],row['operation_id'],op,record,worker_snapshot_evidence=row['worker_snapshot_evidence'])
+        hook.verify_response_anchor(config,row['binding']['event'],op,usage,row['worker_snapshot_evidence'])
+        hook.verify_saved_measurement(config,row['binding']['event'],op,record,worker_snapshot_evidence=row['worker_snapshot_evidence'])
+    if row['version']!=2 and ('usage_forward' in op['plan'] or usage['version'] == 4):
         hook.saved_record(config, row['binding']['event'], row['operation_id'], op, record)
         if usage['version'] == 4:
             anchor = hook.original_anchor(config, row['operation_id'], op)
             if anchor is None: raise ValueError('usage_forward_anchor_missing')
             if any(anchor[0][k] != row['binding']['event'][k] for k in ('session_id','transcript_path')):
                 raise ValueError('usage_forward_receipt_mismatch')
-    event = row['binding']['event']; collection = op['plan']['usage_collection']
-    if (usage['scope'] not in ('dispatch', 'worker_followup') or usage['request_id'] != op['request_id'] or
-            usage['role'] != collection['role'] or usage['task_id'] != op['task_id'] or
-            usage['dispatch_id'] != op['dispatch_id'] or usage['session_id'] != event['session_id'] or
-            usage['interval']['native_turn_id'] != event['turn_id'] or
-            row.get('event_id') != event_id(usage['measurement_key'])):
-        raise ValueError('recovery_usage_binding_mismatch')
-    found = store.db.execute("SELECT body FROM records WHERE kind='event' AND id=?", (row['event_id'],)).fetchone()
-    if not found: raise ValueError('usage_missing_from_database')
-    expected = dict(id=row['event_id'], request_id=op['request_id'], actor_id=collection['actor_id'], kind='usage',
-                    source='trace.native-usage', source_id=usage['measurement_key'], completeness='partial',
-                    time=stamp(usage['interval']['finished_at']),
-                    detail=dict(version=1, task_title=collection['task_title'], usage=usage))
-    actual = json.loads(found[0]); actual.pop('detail_sha256', None)
-    if actual != expected: raise ValueError('usage_database_binding_or_value_mismatch')
-    validate_event(actual)
-    if usage['version'] == 4:
-        from trace_usage import validate_store
-        validate_store(store, actual)
+    hook.verify_collected_event(row, op, usage, store)
 
 
 def pending(config, key, row):
+    hook.validate_response_receipt(row)
+    if row.get('version')==2:
+        ops=catalog(config); oid=row['operation_id']
+        if oid not in ops or not ops[oid]['ready']: raise ValueError('operation_not_ready_for_collection')
+        bound(row,oid,ops[oid]['operation'])
+        hook.fresh_response_pin(config,row['binding']['event'],oid,ops[oid]['operation'],row['worker_snapshot_evidence'])
     if 'snapshot' not in row:
         if 'record_path' in row or 'record_sha256' in row:
             raise ValueError('incomplete_saved_import_intent')
@@ -127,7 +123,10 @@ def audit_path(config, key):
 
 
 def audit_binding(row):
-    return digest(dict(binding=row['binding'], operation=row.get('operation_binding')))
+    value=dict(binding=row['binding'], operation=row.get('operation_binding'))
+    if row.get('version')==2:
+        value.update(accounting_source=row['accounting_source'],worker_snapshot_evidence=row['worker_snapshot_evidence'])
+    return digest(value)
 
 
 def read_audit(config, key, row):
@@ -157,7 +156,7 @@ def coordinator_coverage(store, request_ids, registered_operations=None):
                 # while claiming the legacy version/scope to evade the v4 checks.
                 validate_event(event)
                 if type(usage.get('version')) is int and usage['version'] == 1 and usage.get('scope') == 'dispatch' and usage.get('role') != 'coordinator': continue
-                if usage.get('version') == 4:
+                if usage.get('version') in (4,5,6):
                     from trace_usage import validate_store
                     validate_store(store, event)
                     p = usage['assignment_provenance']
@@ -185,6 +184,12 @@ def coordinator_coverage(store, request_ids, registered_operations=None):
 
 
 def retryable_pending(config, key, row, op):
+    if row.get('version')==2:
+        hook.fresh_response_pin(config,row['binding']['event'],row['operation_id'],op,row['worker_snapshot_evidence'])
+        if 'snapshot' in row:
+            hook.verify_response_anchor(config,row['binding']['event'],op,row['snapshot']['dispatch_usage'],row['worker_snapshot_evidence'])
+            hook.verify_saved_measurement(config,row['binding']['event'],op,row['snapshot'],worker_snapshot_evidence=row['worker_snapshot_evidence'])
+        return
     if 'snapshot' not in row: return
     snapshot = row['snapshot']
     if not isinstance(snapshot, dict): raise ValueError('invalid_saved_metadata')
@@ -256,6 +261,7 @@ def inspect(config, request_id=None):
     selected = {oid: item for oid, item in ops.items() if request_id is None or item['operation']['request_id'] == request_id}
     if request_id is not None and not selected: raise ValueError('no_registered_usage_operations_for_request')
     rows, errors = [], []
+    response_pins={}
     paths = sorted(islice(Path(config['directory']).glob('*.receipt.json'), MAX_ITEMS + 1))
     if len(paths) > MAX_ITEMS: raise ValueError('recovery_receipt_limit_exceeded')
     store = Store(config['trace_db'], readonly=True)
@@ -266,6 +272,7 @@ def inspect(config, request_id=None):
             item = dict(receipt_key=key, status='needs_attention')
             try:
                 row = receipt(config, key); oid = row.get('operation_id')
+                if row.get('version')==2: response_pins[oid]=row['worker_snapshot_evidence']
                 if oid in ops and oid not in selected: continue
                 if oid not in selected: raise ValueError('receipt_not_bound_to_registered_operation')
                 op = selected[oid]['operation']; item['operation_id'] = oid
@@ -300,7 +307,8 @@ def inspect(config, request_id=None):
         if 'usage_forward' in item['operation']['plan']:
             anchor_status = 'missing'
             try:
-                anchor = hook.original_anchor(config, oid, item['operation'])
+                anchor = (hook.response_anchor(config,oid,item['operation'],response_pins[oid]) if oid in response_pins
+                          else hook.original_anchor(config, oid, item['operation']))
                 if anchor:
                     anchor_key = digest(dict(session=anchor[0]['session_id'], turn=anchor[0]['turn_id']))
                     anchor_status = 'verified' if any(r['receipt_key'] == anchor_key and r['status'] == 'collected' for r in observed) else 'pending'
@@ -312,9 +320,11 @@ def inspect(config, request_id=None):
     request_state = 'no_registered_operations' if not operations and not coordinator_errors else 'attention_required' if coordinator_errors or any(
         o['status'] != 'collected' for o in operations) else 'observed_receipts_verified'
     suggested = actions(operations, rows)
+    plan=recovery_plan(operations,suggested)
+    if response_pins: plan['source_reads']=True
     return dict(version=1, observed_at=now(), status=state,
                 request_status=request_state, unassociated_receipts=errors,
-                suggested_actions=suggested, recovery_plan=recovery_plan(operations, suggested),
+                suggested_actions=suggested, recovery_plan=plan,
                 coordinator_observation_errors=coordinator_errors,
                 coverage_summary=dict(registered_worker_operations=len(operations),
                                       verified_worker_receipts=sum(r['status'] == 'collected' for r in rows),
@@ -333,6 +343,12 @@ def retry(config, operation_id, key):
     if row['status'] == 'pending':
         pending(config, key, row)
         retryable_pending(config, key, row, ops[operation_id]['operation'])
+    if row.get('version')==2:
+        hook.fresh_response_pin(config,row['binding']['event'],operation_id,ops[operation_id]['operation'],row['worker_snapshot_evidence'])
+        if row['status']=='collected':
+            record=read_json(private_file(row['record_path'],config['project']))
+            hook.verify_response_anchor(config,row['binding']['event'],ops[operation_id]['operation'],record['dispatch_usage'],row['worker_snapshot_evidence'])
+            hook.verify_saved_measurement(config,row['binding']['event'],ops[operation_id]['operation'],record,worker_snapshot_evidence=row['worker_snapshot_evidence'])
     path = audit_path(config, key)
     with locked(path.with_suffix('.lock'), config['project']):
         previous = read_audit(config, key, row)
@@ -343,7 +359,8 @@ def retry(config, operation_id, key):
         save(path, audit, config['project'])
         try:
             event = row['binding']['event']
-            result = hook.collect(config, dict(event, hook_event_name='Stop', stop_hook_active=False), attempts=1, delay=0)
+            extra=dict(accounting_source=row['accounting_source'],worker_snapshot=row['worker_snapshot_evidence']['path']) if row.get('version')==2 else {}
+            result = hook.collect(config, dict(event, hook_event_name='Stop', stop_hook_active=False), attempts=1, delay=0,**extra)
             if result['status'] not in {'collected', 'pending'}: raise ValueError('recovery_did_not_collect_registered_event')
             audit.update(outcome=result['status'])
         except (OSError, ValueError, KeyError, TypeError, RecursionError, sqlite3.Error) as error:

@@ -125,6 +125,93 @@ python3 scripts/native_record.py \
 
 stdout은 저장 경로와 검사/사용량 상태만 반환한다. 전체 메타데이터는 선택한 비공개 파일에서 확인한다. 오류에 원문 내용을 그대로 출력하지 않는다.
 
+## 명시적 worker 응답 레코드 선택 (v5/v6)
+
+`WORKER-RESPONSE-USAGE-001`의 opt-in은 `accounting_source="token_usage_record"`만 지원한다.
+기본 `read_session`·`inspect_session`·CLI·hook·config와 저장된 v1–v4는 기존 의미를 유지한다.
+`token_count`가 없거나 모순되어도 자동 전환·두 계열 합산·과거 마이그레이션은 하지 않는다.
+
+Python API는 다음과 같다. `worker_snapshot`은 이미 확보한 공식 형태의 worker-show JSON **파일의
+canonical 절대 경로 문자열**이며 JSON 객체나 호출자가 주장한 해시를 받지 않는다.
+
+```python
+record = native_record.inspect_session(
+    project, session_file, session_id, task_id, dispatch_id,
+    request_id=request_id, role="backend", worker_snapshot=worker_snapshot,
+    accounting_source="token_usage_record", operation_evidence=operation_evidence,
+    selected_interval=selected_interval,
+)
+```
+
+`operation_evidence`의 정확한 키는 `operation_id`, `operation`, `root_actor_id`다. `operation`은 기존
+등록의 `bound`/`released` operation이며 request/task/dispatch/run과 plan의 project/agent 및
+`usage_collection.actor_id/role`을 보존한다. role은 coordinator가 아니어야 한다. run ID, native session ID,
+Orca process incarnation은 서로 다른 값이다. snapshot의 dispatch/task/agent와 **원래 배정** incarnation을
+대조하며 effective launch가 없으면 unavailable로 남긴다.
+
+원본은 정확한 `selected_interval` 네 키 `native_turn_id,start_line,assignment_line,end_line`을 요구하고
+v5 `dispatch`를 만든다. 후속은 이 인자 대신 기존 `validate_worker_followup_binding`의 명시적
+`followup_binding`을 주어 v6 `worker_followup`을 만든다. 두 인자를 함께 주거나 둘 다 생략하면 거부한다.
+후속 binding은 같은 operation/원래 assignment의 행·메시지 SHA와 선택 턴의 모든 사용자 메시지를
+순서대로 묶어야 한다. assignment 외 사용자 메시지는 선택 턴으로 명시 라우팅되어야 한다.
+열림·중단·상속·중복/겹친 경계·불명확한 귀속·다른 소유자는 측정하지 않는다.
+
+같은 선택을 CLI로 저장한 뒤 기존 importer에 전달하는 단일 수동 절차는 다음과 같다. 모든 경로와 ID는
+가상 예시다. 세 입력 JSON은 호출자가 실제 등록과 원본에서 준비하며 이 명령은 native 조회를 하지 않는다.
+
+```sh
+python3 scripts/native_record.py \
+  --project /example/project --session-file /example/sessions/worker.jsonl \
+  --session-id session_example --task-id task_example --dispatch-id ctx_example \
+  --request-id request_example --role backend \
+  --accounting-source token_usage_record \
+  --operation-evidence /example/private/operation.json \
+  --worker-snapshot /example/private/worker-show.json \
+  --selected-interval /example/private/original-interval.json \
+  --output /example/private/original-v5.json
+```
+
+후속 선택에는 위 명령의 `--selected-interval`만 `--followup-binding /example/private/followup.json`으로
+바꾼다. binding/operation JSON은 각각 1 MiB 이내이며 중복 키·비유한 숫자를 거부한다. 출력은 기존
+비공개 목적지 규칙의 exclusive 0600 파일이며 덮어쓰지 않는다. `trace_usage.import_usage(store, filename)`는
+등록 actor를 기본 소유자로 쓰며 명시 override도 같은 actor만 허용한다. source/worker 파일을 다시 열지 않는
+직접 import와 이벤트 JSON/JSONL 복원은 구조·현재 DB 소유권·물리 중복을 같은 트랜잭션에서 검증한다.
+메타데이터 top-level의 family/pin과 `dispatch_usage.worker_snapshot_evidence`가 일치해야 한다.
+이벤트에 보존된 nested pin은 필수이며 optional evidence collection을 제거해도 사라지지 않는다.
+정확한 replay는 사용량을 추가하지 않고, 충돌은 기존 행을 보존하며 거부한다. 새 variant는 profile을 만들지 않는다.
+
+원본 reader는 전체 파일 128 MiB·행 8 MiB를 유지하며 coordinator 전용 projection을 사용하지 않는다.
+선택 terminal까지의 실제 session prefix에서 최대 8,193 응답과 16,384 경계, 전체 metadata 8 MiB를 허용한다.
+모든 응답의 여섯 카운터(캐시 쓰기 포함), 안전 정수·합·부분집합·응답 ID·시간과 turn/thread 누적을
+실제 경계로 재생한다. genuine predecessor 또는 첫 세션의 입증된 zero만 쓰며 sentinel이나 수치를 만들지 않는다.
+기존 다섯 필드 측정 합계와 물리 key/절대 interval, 원래 assignment prefix anchor를 보존한다.
+legacy session-cumulative 사용량은 새 metadata에서 unavailable이다.
+
+snapshot 입력은 프로젝트·공통 저장소·Git 밖의 기존 현재 소유자 private0700 디렉터리 안에 있는
+단일 링크 regular0600 파일이어야 한다(최대 8 MiB). symlink·hardlink·경로 정규화·중복 키·비유한 수·깊이64 초과와
+읽기 중 identity/내용 변경은 거부하며 입력을 생성·수선하지 않는다. 이는 일반 readonly native source의
+0644/부모0755 호환성과 별개이며 실제 경로를 chmod하지 않는다.
+
+프로그램 방식 hook만 `collect(config, payload, attempts=5, delay=0.5, *, accounting_source=None,
+worker_snapshot=None)`와 동일한 `_collect` keyword를 지원한다. 실제 받은 genuine Stop, 현재 등록 actor/root,
+선택 operation과 snapshot을 검증한 뒤 **첫 durable receipt-v2**에 family와 전체 immutable pin을 저장한다.
+pending-before-measurement, snapshot intent, collected 모두 pin을 유지한다. 새 family 재호출은
+`accounting_source="token_usage_record"`를 다시 명시해야 하고 `worker_snapshot=None`이면 이미 고정된 경로를
+재사용한다. recovery.retry는 저장된 family/path를 전달하며 native 탐색이나 legacy intent 변환을 하지 않는다.
+collected replay와 recovery status도 snapshot·원본 prefix·등록/operation/config를 새로 확인한다.
+새 family의 후속 hook에는 기존 forward authorization과 genuine 원본 **v5 Stop anchor**도 필요하다.
+수동 v5/v6 측정은 Stop을 만들지 않으며 hook의 원본 영수증을 대체하지 않는다.
+
+설치된 native hook CLI/config는 이 두 입력을 제공하지 않으므로 새 family 자동 수집은 미지원이다.
+이 로컬 provenance와 digest는 인증된 native 증명이 아니다. 구조 복원은 새 source 검증과 다르며,
+실제 source 적격성·Stop 수신·worker 종료·DB 사본/실제 수입과 기존 행·정책 복원은 조율자가 별도 확인한다.
+전체 요청/앱 사용량이나 절감 효과를 보장하지 않는다.
+
+이 명시 경로는 두 실제 종료 worker 원본에서도 공식 snapshot의 배정 identity와 응답·카운터를
+대조했다. DB 사본의 JSON/JSONL·이벤트 단독 복원, 실제 사용량 DB 수입과 중복 없는 replay,
+기존 행 보존을 확인했다. 기본 legacy 계열의 기존 실패는 그대로 남으며, 이 검증이 새로운
+Stop을 생성하거나 설치 hook의 자동 수집·전체 요청 사용량을 인증한 것은 아니다.
+
 ## 검증과 남은 범위
 
 ```sh

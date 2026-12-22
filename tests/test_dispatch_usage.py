@@ -27,6 +27,21 @@ def count(total=(100, 20, 70, 5), last=None):
 
 
 class DispatchUsageTests(unittest.TestCase):
+    def test_response_family_zero_and_prior_response_are_exact(self):
+        from test_native_record import WorkerResponseFixture
+        with tempfile.TemporaryDirectory() as root:
+            fixture=WorkerResponseFixture(root)
+            original=fixture.record()['dispatch_usage'];later=fixture.record(True)['dispatch_usage']
+            self.assertEqual(original['baseline']['method'],'zero_reconciled_with_first_usage')
+            self.assertEqual(later['baseline']['line'],original['final']['line'])
+            self.assertEqual(later['baseline']['values'],original['final']['values'])
+            p=fixture.rows[5]['payload']
+            for family in ('usage','turn_token_usage','thread_token_usage'):
+                p[family]=dict.fromkeys(p[family],0)
+            fixture.rows=fixture.rows[:7];fixture.save()
+            zero=fixture.record()['dispatch_usage']
+            self.assertEqual(zero['measurements']['total_tokens'],0);self.assertEqual(zero['increments'],[])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve(); self.source = self.root / 'session.jsonl'
