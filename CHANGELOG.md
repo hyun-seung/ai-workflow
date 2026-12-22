@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refine backend logging around actual request/data flow, typed fixed structures, trace ownership, secret-safe output and real transaction facts. Preserve project-specific format/type choices, required audit events and transaction guarantees; add no runtime gates or automatic project refactoring.
+
 - Connect weekly maintenance jobs to explicitly provisioned external refresh state, with a fresh acknowledgement per run. Shorten common startup guidance and move the existing managed-development entry contracts to a conditional document; preserve authorization, native admission, result and usage gates.
 
 - Add bounded text excerpts with pinned continuation to the existing work-brief CLI, preserving file and JSON checks. Distinguish host sleep overlap from model/tool time in request measurements; these controls do not change power settings or establish token savings.
