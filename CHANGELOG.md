@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.15.0 — automatic worker response collection; no tagged release
+
+- Connect explicit new local/current/native-default Codex operations to the installed Stop path for response-record v5/v6 accounting. Freeze operation/config/root selection, acquire bounded official raw worker snapshots and retain received Stops through partial source flush and restart. Independent code review and a scoped real original/followup collection, exact DB replay and prior-row preservation passed; native exit, slot release and original config/policy preservation were checked separately. Keep legacy/manual APIs and failures. See the [automatic operation recipe](runtime/completion-hook.md#새-operation의-자동-응답-수집-v5v6); this does not establish app-wide coverage or token savings.
+
 ## 0.14.0 — explicit worker response accounting and backend guidance; no tagged release
 
 - Add explicit Orca/Codex worker response-record accounting (v5 original/v6 followup), nested snapshot custody and pinned receipt-v2 recovery. Independent recheck and two real closed-worker captures, database import/restore and idempotent replay were verified with prior rows preserved. Legacy defaults and failures remain; installed automatic hooks do not select this family. See [the selection recipe](runtime/native-record.md#명시적-worker-응답-레코드-선택-v5v6).

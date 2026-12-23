@@ -1,6 +1,7 @@
 import copy
 from contextlib import redirect_stderr
 import io
+import hashlib
 import json
 import multiprocessing
 import os
@@ -118,6 +119,192 @@ class ForwardGuardTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr);self.assertTrue(calls.exists())
         calls.unlink();result=subprocess.run(args,capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr);self.assertFalse(calls.exists())
+
+
+class AutomaticGuardTests(unittest.TestCase):
+    def setUp(self):
+        from test_completion_hook import WorkerResponseHookTests
+        self.h=WorkerResponseHookTests();self.h.setUp();self.addCleanup(self.h.doCleanups)
+        self.h.automatic_mode()
+        self.ledger=dg.Ledger(self.h.f.private,self.h.f.project,'coordinator_example')
+        self.plan=plan(self.h.f.project,**{k:v for k,v in self.h.f.operation['plan'].items() if k!='project'})
+        self.h.ledger['operations']={};self.h.write_ledger()
+        self.limits=dict(max_active_workers=1,max_dispatches_per_request=6)
+
+    def launch(self,**extra):
+        return dg.launch(self.ledger,'sample-request','example',self.plan,'Synthetic only',self.limits,self.h.native,
+            completion_hook_config=str(self.h.config_path),**extra)
+
+    def calls(self):return [json.loads(line) for line in self.h.native_calls.read_text().splitlines()] if self.h.native_calls.exists() else []
+
+    def test_actual_native_acquisition_and_exact_replay_never_resubmits(self):
+        import completion_hook as hook
+        result=self.launch();self.assertEqual(result['usage_response_readiness'],'acquired')
+        acquired=hook.acquired_response(self.h.config_now(),'example',self.ledger.read()['operations']['example'])
+        self.assertEqual(Path(acquired['path']).read_bytes(),self.h.native_raw)
+        self.assertEqual([call[:2] for call in self.calls()],[['orchestration','worker-start'],['orchestration','worker-show']])
+        self.assertEqual(self.calls()[1][2:],['--dispatch','ctx_example','--full','--environment','local','--json'])
+        before=self.ledger.path.read_bytes();self.assertTrue(self.launch()['replay']);self.assertEqual(self.ledger.path.read_bytes(),before)
+        self.assertEqual(len(self.calls()),2)
+        self.assertEqual(self.ledger.refresh('example',self.h.native)['state'],'released')
+
+    def test_real_stop_before_binding_is_caught_up_once_after_capture(self):
+        import completion_hook as hook
+        def stop():
+            result=hook.collect(self.h.config_now(),self.h.payload,attempts=1,delay=0)
+            self.assertEqual((result['status'],result['issue']),('waiting','waiting_native_binding'))
+        result=self.launch(before_invoke=stop)
+        self.assertEqual(result['usage_response_readiness'],'acquired')
+        self.assertEqual([e['detail']['usage']['version'] for e in self.h.usage()],[5])
+        self.assertEqual(len(self.calls()),2)
+
+    def test_capture_failure_preserves_bound_receipt_and_explicit_refresh_retry(self):
+        import completion_hook as hook
+        self.h.native_reply.write_text('{"ok":false}')
+        result=self.launch()
+        self.assertEqual((result['state'],result['returncode'],result['task_id']),('bound',0,'task_example'))
+        self.assertEqual(result['usage_response_readiness'],'unavailable')
+        original=self.ledger.read()['operations']['example'];self.assertEqual(original['receipt'],self.h.f.operation['receipt'])
+        with self.assertRaises(FileNotFoundError):self.launch()
+        self.assertEqual(len(self.calls()),2)
+        self.h.native_reply.write_bytes(self.h.native_raw)
+        refreshed=self.ledger.refresh('example',self.h.native)
+        self.assertEqual(refreshed['state'],'released')
+        self.assertEqual(sum(call[:2]==['orchestration','worker-start'] for call in self.calls()),1)
+        acquired=hook.acquired_response(self.h.config_now(),'example',self.ledger.read()['operations']['example'])
+        self.assertTrue(Path(acquired['path']).exists())
+
+    def test_unknown_and_denied_outcome_make_no_snapshot_call(self):
+        for native,code,state in [({'error':{'code':'unknown'}},None,'unknown'),
+                ({'ok':False,'error':{'code':'runtime_access_denied'}},1,'not_started')]:
+            with self.subTest(state=state):
+                self.h.ledger['operations']={};self.h.write_ledger()
+                with patch.object(dg,'invoke',return_value=(native,code)),patch.object(dg,'response_stdout') as raw:
+                    result=self.launch();self.assertEqual(result['state'],state)
+                    with self.assertRaises(ValueError):self.ledger.refresh('example',self.h.native)
+                    raw.assert_not_called()
+                self.assertFalse(self.calls())
+
+    def test_orphan_raw_adoption_requires_prior_intent_and_attempt(self):
+        import completion_hook as hook
+        self.launch()
+        op=self.ledger.read()['operations']['example'];base=hook.response_paths(self.h.config_now(),'example',op)
+        acquired=Path(str(base)+'.acquired.json');acquired.unlink()
+        calls=len(self.calls());row=dg.acquire_response(self.ledger,'example',self.h.native,retry=True)
+        self.assertEqual(row['sha256'],hashlib.sha256(self.h.native_raw).hexdigest())
+        self.assertEqual(len(self.calls()),calls)
+        acquired.unlink();Path(str(base)+'.acquiring.json').unlink()
+        with self.assertRaisesRegex(ValueError,'orphan_without_intent'):dg.acquire_response(self.ledger,'example',self.h.native,retry=True)
+        self.assertEqual(len(self.calls()),calls)
+
+    def test_interrupted_acquiring_intent_recovers_without_duplicate_submission(self):
+        import completion_hook as hook
+        original=hook.immutable_json
+        def crash(path,value,project,maximum=8*1024*1024):
+            result=original(path,value,project,maximum)
+            if str(path).endswith('.acquiring.json'):raise RuntimeError('intent interruption')
+            return result
+        with patch.object(hook,'immutable_json',side_effect=crash):
+            with self.assertRaises(RuntimeError):self.launch()
+        self.assertEqual(self.ledger.read()['operations']['example']['state'],'bound')
+        self.assertEqual(self.ledger.refresh('example',self.h.native)['state'],'released')
+        self.assertEqual(sum(c[:2]==['orchestration','worker-start'] for c in self.calls()),1)
+
+    def test_interrupted_partial_raw_is_preserved_and_never_repaired(self):
+        import completion_hook as hook
+        original=hook.immutable_bytes
+        def crash(path,raw,project):
+            if str(path).endswith('.raw.json'):
+                original(path,raw[:10],project);raise RuntimeError('raw interruption')
+            return original(path,raw,project)
+        with patch.object(hook,'immutable_bytes',side_effect=crash):
+            with self.assertRaises(RuntimeError):self.launch()
+        op=self.ledger.read()['operations']['example'];base=hook.response_paths(self.h.config_now(),'example',op)
+        raw=Path(str(base)+'.raw.json');before=(raw.read_bytes(),raw.stat().st_ino)
+        calls=len(self.calls());result=self.ledger.refresh('example',self.h.native)
+        self.assertEqual((result['state'],result['usage_response_readiness']),('released','unavailable'))
+        self.assertEqual((raw.read_bytes(),raw.stat().st_ino),before);self.assertEqual(len(self.calls()),calls+1)
+        self.assertFalse(Path(str(base)+'.acquired.json').exists())
+
+    def test_attempt_budget_and_before_invoke_selection_change(self):
+        self.h.native_reply.write_text('not-json')
+        self.launch();dg.response_readiness(self.ledger,'example',self.h.native,retry=True)
+        count=len(self.calls());dg.response_readiness(self.ledger,'example',self.h.native,retry=True);self.assertEqual(len(self.calls()),count)
+        self.assertEqual(count,3) # One submission and exactly two acquisitions.
+        self.h.ledger['operations']={};self.h.write_ledger()
+        def mutate():
+            data=self.ledger.read();data['operations']['example']['plan']['usage_response']['root_actor_id']='foreign';self.ledger.write(data)
+        with patch.object(dg,'invoke') as invoke:
+            with self.assertRaises(ValueError):self.launch(before_invoke=mutate)
+            invoke.assert_not_called()
+
+    def test_cli_selected_output_success_return_formula_and_private_errors(self):
+        spec=self.h.f.private/'spec.txt';spec.write_text('Synthetic only')
+        args=[sys.executable,dg.__file__,'--project',str(self.h.f.project),'--directory',str(self.h.f.private),
+            '--orca-cli',str(self.h.native),'start','--request-id','sample-request','--operation-id','example',
+            '--spec-file',str(spec),'--max-active-workers','1','--max-dispatches-per-request','6',
+            '--usage-role','backend','--usage-actor-id','sample-worker','--usage-task-title','Synthetic usage',
+            '--usage-forward-scope','operation','--completion-hook-config',str(self.h.config_path),
+            '--usage-accounting-source','token_usage_record']
+        self.h.native_reply.write_text('{}')
+        result=subprocess.run(args,capture_output=True,text=True,env=dict(os.environ,ORCA_AGENT_SESSION_ID='coordinator_example'),timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+        lines=[json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual((lines[0]['state'],lines[0]['usage_response_readiness']),('bound','unavailable'))
+        self.assertEqual(lines[1],self.h.f.operation['receipt'])
+        for option in ('--usage-accounting-source','--usage-accounting','--usage-a','--usa'):
+            for extra in ([option,'PRIVATE_VALUE'],[option+'=PRIVATE_VALUE']):
+                result=subprocess.run([sys.executable,dg.__file__,'start',*extra],capture_output=True,text=True,timeout=10)
+                code='usage_forward' if option=='--usa' else 'usage_response'
+                self.assertEqual((result.returncode,result.stdout,result.stderr),(2,'','Delegation stopped: '+code+'_invalid_arguments\n'))
+
+    def test_owned_acquisition_child_output_cap_and_deadline_are_reaped(self):
+        script=self.h.f.private/'bounded-native'
+        original=subprocess.Popen;children=[]
+        def child(*args,**kwargs):
+            result=original(*args,**kwargs);children.append(result);return result
+        for body,reason in [('import sys\nsys.stderr.buffer.write(b"x"*(8*1024*1024+1))\n','capture_limit'),
+                            ('import time\ntime.sleep(30)\n','capture_timeout')]:
+            script.write_text('#!'+sys.executable+'\n'+body);script.chmod(0o700)
+            with self.subTest(reason=reason),patch.object(dg.subprocess,'Popen',side_effect=child):
+                with self.assertRaisesRegex(ValueError,reason):dg.response_stdout([str(script)],str(self.h.f.project))
+            self.assertIsNotNone(children[-1].poll())
+
+    def test_selected_technical_launch_uses_original_admission(self):
+        import completion_hook as hook
+        from test_development_design import TechnicalDesignTests
+        from trace_store import Store,load_bundle
+        technical=TechnicalDesignTests();technical.setUp();self.addCleanup(technical.doCleanups)
+        view=technical.approved();_,ledger,n,selected,limits=technical.actual_plan(view)
+        private=technical.root/'private';store=Store(private/'trace.sqlite3');self.addCleanup(store.close)
+        bundle=load_bundle(Path(__file__).parent/'fixtures/traces/sample.json')
+        bundle['requests'][0]['id']='request-example'
+        for actor in bundle['actors']:actor['request_id']='request-example'
+        bundle['actors'][1].update(id=n['usage_actor_id'],role='backend',provider='codex')
+        bundle['events']=[];store.import_bundle(bundle)
+        cfg=dict(version=1,project=str(technical.project),ledger=str(ledger.path),directory=str(private/'hooks'),
+            trace_db=str(private/'trace.sqlite3'),coordinator='coordinator-example')
+        config_path=private/'hook.json';config_path.write_text(json.dumps(cfg));config_path.chmod(0o600)
+        selected=hook.prepare_forward_collection(ledger,'request-example',n['guard_operation_id'],selected,str(config_path))
+        selected['usage_response']=dict(version=1,accounting_source='token_usage_record',root_actor_id='sample-coordinator')
+        result=dg.launch(ledger,'request-example',n['guard_operation_id'],selected,'synthetic',limits,self.h.native,
+            completion_hook_config=str(config_path))
+        self.assertEqual((result['state'],result['usage_response_readiness']),('bound','acquired'))
+        self.assertEqual(ledger.read()['operations'][n['guard_operation_id']]['plan']['technical_launch'],selected['technical_launch'])
+
+    def test_selected_unsupported_combinations_refuse_before_reservation(self):
+        import completion_hook as hook
+        for extra in (dict(action='followup'),dict(action='retry'),dict(model='chosen'),dict(effort='high'),
+                dict(worktree='other'),dict(development_profile={}),dict(dispatch_brief={}),
+                dict(access_mode=dg.SHARED_READ,reads=[]),dict(routing_choice={})):
+            with self.subTest(extra=extra),patch.object(dg,'invoke') as native:
+                with self.assertRaises(ValueError):
+                    dg.launch(self.ledger,'sample-request','example',dict(self.plan,**extra),'Synthetic only',
+                        self.limits,self.h.native,completion_hook_config=str(self.h.config_path))
+                native.assert_not_called();self.assertEqual(self.ledger.read()['operations'],{})
+        with self.assertRaises(ValueError):
+            dg.launch(self.ledger,'sample-request','example',self.plan,'Synthetic only',dict(self.limits,max_active_workers=2),
+                self.h.native,completion_hook_config=str(self.h.config_path))
 
 
 class BriefParserTests(unittest.TestCase):

@@ -3,8 +3,8 @@
 조율자가 등록한 배정만 대상으로 Codex의 `Stop` 이벤트에서 기존 [수집기](native-record.md)와 [SQLite 연결기](trace-usage.md)를 호출한다. 수집기는 원본의 닫힌 native 턴·생성된 Orca task/dispatch 머리말·측정 증가분을 다시 확인한다. 모델의 자기 보고 토큰이나 터미널의 `done` 표시를 합계로 사용하지 않는다.
 
 응답 레코드 family의 v5/v6는 [명시적 선택과 receipt-v2 계약](native-record.md#명시적-worker-응답-레코드-선택-v5v6)을
-따른다. genuine Stop을 받은 프로그램 호출에만 family와 private snapshot을 명시할 수 있으며, 설치된 hook
-CLI/config의 자동 수집은 이 family를 지원하지 않는다. 기존 기본 경로와 v1 영수증은 유지한다.
+따른다. 수동 API와 별도로 아래 [새 operation의 자동 응답 수집](#새-operation의-자동-응답-수집-v5v6)을
+명시 선택할 수 있다. 기존 기본 경로와 v1 영수증은 유지한다.
 
 ## 지원 계약과 활성화 상태
 
@@ -98,7 +98,7 @@ config의 기존 검증(기존 DB의 읽기 전용 열기 포함) 뒤 검증된 
 
 `test_completion_diagnostics.py`는 TemporaryDirectory의 일반 합성 입력과 CLI로 기존 바이트 보존·완전한 이벤트 재구성·부분 프레임 거부·v1/v2 공존·중복/한도/권한/스키마·개인정보·읽기 전용·수집 호환성을 검사한다. 더 이상 쓰지 않는 임시 파일/replace 경합 시험과 과거 실패·통과 증거는 별도 기록에 보존하며 이번 저장 방식의 검증으로 재실행하지 않는다. 정적 검사로 정상 기록 경로에 replace/rename/unlink/truncate가 없음을 확인한다. 합성 테스트는 OS의 실제 torn write나 런타임 Stop 전달 성공 증명이 아니다.
 
-A saved structurally valid measured v1 receipt may reselect its original interval during replay after later append; source counters/context and original operation still revalidate. Failed/unavailable history is not promoted. Automatic followup binding is unsupported; use explicit finite manifest selections. Saved replay does not prove current native exit.
+A saved structurally valid measured v1 receipt may reselect its original interval during replay after later append; source counters/context and original operation still revalidate. Failed/unavailable history is not promoted. Unselected legacy operations still require explicit finite manifest selections for later turns. Saved replay does not prove current native exit.
 
 ## Forward collection for a new operation
 
@@ -112,6 +112,67 @@ Readiness validates canonical private config/ledger/DB, exact config bytes and p
 
 The first genuine original Stop durably anchors the original measured interval, session, exact source and assignment. Newly opted metadata includes `source_binding` (version 1): the declared Stop path, parser-observed canonical path, session ID and physical measurement key. Saved checks validate this pair without resolving or reading the source; fresh collection/replay reads the exact declared path and verifies the observed path. v4 selection/provenance uses that canonical observed path. Changed alias targets or foreign names refuse attribution. Earlier metadata is not rewritten; legacy canonical-path records remain supported, while earlier failed alias records require separate review. Later delivered closed intervals use existing v4 all-message routing/hash and cumulative-delta validation. A missing original Stop stays pending (`usage_forward_anchor_missing`); no source history is scanned or reconstructed. Foreign sessions, new/ambiguous assignments, changed ownership/config/plan, malformed counters and conflicting evidence refuse attribution. Intent precedes immutable metadata, SQLite import and the collected receipt. Matching manual v4 evidence adds no new token event. Saved source counters are revalidated on retry/DB restoration.
 
-Recovery status is source-free: it validates saved evidence and registered DB usage, not current source freshness or genuine delivery. Opted operation status adds collection scope, unverified hook delivery, the received-closed-Stop boundary and original Stop status (verified/pending/missing). Missing Stop, received pending import and already recorded measurement are distinct. Coordinator/approval/unsupported provider scope and undelivered later turns remain unmeasured, never zero. Stop receipts do not prove worker exit or functional acceptance, and full usage completeness always remains false. Ordinary functional work need not harvest history to close.
+Legacy v1/v4 recovery status is source-free: it validates saved evidence and registered DB usage, not current source freshness or genuine delivery. The v5/v6 path below revalidates its source and snapshot. Opted operation status adds collection scope, unverified hook delivery, the received-closed-Stop boundary and original Stop status (verified/pending/missing). Missing Stop, received pending import and already recorded measurement are distinct. Coordinator/approval/unsupported provider scope and undelivered later turns remain unmeasured, never zero. Stop receipts do not prove worker exit or functional acceptance, and full usage completeness always remains false. Ordinary functional work need not harvest history to close.
 
 New guard option parse errors are private fixed `usage_forward_invalid_arguments`; readiness errors are fixed `usage_forward_*` codes or `usage_forward_readiness_failed`, with exit 2. Hook/recovery parse errors print `Usage collection failed: invalid_arguments` and exit 2. Existing successful no-option output remains unchanged. Diagnostics may classify new reasons as unknown. Inputs retain 1 MiB config, 16 MiB ledger, 128 MiB source/8 MiB line limits; forward readiness/receipt search is bounded to 1000 operations/receipts, bindings to 1000 messages and output to 8 MiB before publication. Metadata is private 0600; configuration/output paths are canonical without links or permission repair; declared source aliases are bound as described above. These are cooperative private IO limits, not hostile-writer protection. No global settings or provider/model defaults change.
+
+## 새 operation의 자동 응답 수집 (v5/v6)
+
+기존 설치·신뢰된 Stop command와 v1 config를 그대로 사용하는 명시 선택이다. 요청과 Orca/Codex worker actor를
+같은 비공개 DB의 coordinator root 아래 사전 등록한 뒤 **새** `start/current/codex` 배정에만 다음 옵션을 함께 준다.
+기존 승인 범위의 적격 새 작업에는 매번 승인을 다시 묻지 않아도 되지만, 과거 operation이나 실패 이력을 활성화하지 않는다.
+
+```sh
+python3 scripts/dispatch_guard.py \
+  --project /example/project --directory /example/private/guard \
+  start --request-id example-request --operation-id example-review \
+  --spec-file /example/private/review.txt \
+  --max-active-workers 1 --max-dispatches-per-request 6 \
+  --usage-role verifier --usage-actor-id example-reviewer --usage-task-title Review \
+  --usage-forward-scope operation --completion-hook-config /example/private/hook.json \
+  --usage-accounting-source token_usage_record
+```
+
+계획에는 기존 `usage_collection/usage_forward`와 `usage_response={version:1, accounting_source:"token_usage_record",
+root_actor_id:<등록 root>}`가 native 제출 전에 고정된다. config의 정확한 경로·바이트 SHA, 프로젝트·조율자,
+현재 actor/role/request/root와 전체 계획을 준비·예약·호출 직전과 재처리에서 대조한다. native 기본 프로필과 동시성 1만
+지원하며 기존 technical-design admission도 유지한다. followup/retry **배정**, profile/routing/brief/shared-read/Batch
+조합은 지원하지 않는다. 같은 원래 worker가 답하는 후속 native 턴은 genuine v5 Stop anchor가 있을 때 v6로 수집한다.
+카운터 오류나 본문으로 family를 추측하거나 두 family를 합산하지 않는다.
+
+guard는 native 영수증과 task/dispatch/run을 먼저 저장한 뒤 동일하게 해석된 CLI로 정확한 로컬
+`worker-show --dispatch ID --full --environment local --json` 원문 stdout을 취득한다. 합산 stdout/stderr 8 MiB,
+10초와 소유 child의 kill/wait 2초로 제한한다. config의 기존 외부 owner0700 부모 아래 결정적인 이름의 acquiring intent,
+시도 기록, 단일 링크 regular0600 원문과 acquired capsule을 exclusive·fsync 방식으로 보관한다. 원문 바이트를 strict reader로
+다시 검증하며 성공한 파일은 교체하지 않는다. 정확한 intent/시도가 있는 완전한 원문만 고아 복구할 수 있다.
+native 바인딩 없는 unknown/not_started 상태에서는 조회하지 않는다. 취득 실패는 `usage_response_readiness=unavailable`이며
+원래 native receipt/state/ID/return code와 슬롯을 보존한다. 취득 때문에 재배정·환불·가짜 종료를 만들지 않는다.
+
+설치 Stop은 family/path 인자를 받지 않고 등록된 선택과 acquired 경로를 찾는다. 먼저 genuine 이벤트·cwd·명시 제외 세션을
+검사한다. 한 개의 적격 launching/bound 후보가 있으나 source가 아직 없거나 `session_meta/task_started/context`만 유효하게
+기록된 상태라면 **같은 네 필드 이벤트**와 config path/SHA·operation/request/plan hash/selection을 16 KiB 이하 immutable
+`.waiting.json`에 먼저 보관한다. cap1은 후보 선택의 근거이며 worker 신원 증명이 아니다. 미일치·변화 없는 반복 읽기·재시도
+종료로 비worker라고 판단하지 않는다. 명시한 source의 다른 session/cwd, 유효한 다른 assignment, 검증된 root의 provider-session
+기록만 적극적 제외 근거다. 혼합 old/new/unknown 후보·충돌·malformed·닫힌 영구 미일치는 거부한다. 이미 저장한 capsule은
+차단된 상태로도 보존하며 다른 operation·새 source·새 이벤트로 돌리지 않는다.
+
+대기는 미측정이다. 정확한 원래 assignment/Orca incarnation·provider session/cwd·native task/dispatch/run·현재 등록 root와
+acquired raw pin을 독립 대조한 뒤에만 기존 완전한 receipt-v2 pending을 만든다. 기존 terminal·라우팅·6개 카운터·물리 구간
+검증 뒤 snapshot intent → metadata → DB → collected로 진행하며 waiting capsule도 계속 보존한다. 대기 파일은 v5 anchor가
+아니다. selected 명시 API도 다른 수동 snapshot으로 대체할 수 없다. collected replay/status는 source·현재 소유권·원문 SHA/inode·
+selection/config와 실제 DB event를 새로 검사하며, DB 행이 없거나 위조됐으면 append/repair하지 않는다. 기존 수동 API와
+generic restore/물리 중복 방지는 유지하고 explicit completion source로 없는 Stop을 추론하지 않는다.
+
+hook은 최대 5회/0.5초만 읽고 native RPC를 하지 않는다. 취득은 ledger/event 잠금 밖에서 수행하고, 취득 직후 저장된 원래 Stop
+한 개만 1회 catchup한다. 남은 대기는 `completion_recovery.py --config PATH status --request-id ID`로 별도 확인한다.
+snapshot이 없으면 기존 `dispatch_guard.py --project PROJECT --directory GUARD refresh --operation-id ID`로 한 번 명시 취득
+재시도할 수 있다(총 취득 최대 2회). 그 뒤 `completion_recovery.py --config PATH retry --operation-id ID --receipt-key KEY`가
+**정확히 저장한 이벤트**를 재사용한다. recovery/hook의 잠금 안에서는 RPC하지 않는다. inventory는 waiting+receipt 합산
+1000개, 잠금은 비차단이며 포화·저장 실패를 삭제·교체로 수선하지 않는다. 첫 fsync 이전 실패에는 이벤트 보존 보장이 없다.
+일반 readonly source의 0644/부모0755와 최대128 MiB/행8 MiB 계약은 private snapshot 계약과 별개다.
+
+합성 API·Python CLI/native mock 검사와 독립 코드 검토를 마쳤다. 별도로 로컬 structured worker의 실제 설치 Stop에서
+original-v5와 동일 작업 followup-v6 자동 수집, 정확한 DB 이벤트, 저장 이벤트의 무증가 replay와 기존 행 보존을 확인했다.
+해당 worker의 native 종료·슬롯 반환, config SHA 유지와 원래 정책 복원도 확인했다. 이는 이 명시 선택 경로의 검증이며
+다른 설치·지원하지 않는 조합·미전달 Stop의 수집을 증명하지 않는다. 0.14.0 수동 검증과 bootstrap Stop을 새 경로 성공으로
+소급하지 않으며 전역 hook·config·provider·권한·서비스를 바꾸지 않는다. 전체 앱 지원·무손실·토큰 절감을 주장하지 않는다.

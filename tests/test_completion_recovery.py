@@ -148,6 +148,76 @@ class WorkerResponseRecoveryTests(unittest.TestCase):
         self.assertEqual(before,self.h.rows())
 
 
+class AutomaticRecoveryTests(unittest.TestCase):
+    def fixture(self):
+        h=hook_tests.WorkerResponseHookTests();h.setUp();self.addCleanup(h.doCleanups)
+        h.automatic_mode();h.acquire();return h
+
+    def collect(self,h):return hook.collect(h.config_now(),h.payload,attempts=1,delay=0)
+
+    def test_selected_interruptions_keep_waiting_through_pin_intent_metadata_and_db(self):
+        for point in ('waiting','pin','intent','metadata','db'):
+            h=self.fixture();save=hook.bounded_save;immutable=hook.immutable_json;append=hook.append_usage;fired=[]
+            def interrupt(path,value,project):
+                result=save(path,value,project)
+                match=(point=='pin' and str(path).endswith('.receipt.json') and 'snapshot' not in value or
+                    point=='intent' and str(path).endswith('.receipt.json') and 'snapshot' in value or
+                    point=='metadata' and str(path).endswith('.metadata.json'))
+                if match and not fired:fired.append(True);raise RuntimeError('durable interruption')
+                return result
+            def waiting(path,value,project,maximum=8*1024*1024):
+                result=immutable(path,value,project,maximum)
+                if point=='waiting' and str(path).endswith('.waiting.json') and not fired:
+                    fired.append(True);raise RuntimeError('durable interruption')
+                return result
+            def commit(*args):
+                result=append(*args)
+                if point=='db' and not fired:fired.append(True);raise RuntimeError('durable interruption')
+                return result
+            with self.subTest(point=point),patch.object(hook,'bounded_save',side_effect=interrupt),\
+                    patch.object(hook,'immutable_json',side_effect=waiting),patch.object(hook,'append_usage',side_effect=commit):
+                with self.assertRaises(RuntimeError):self.collect(h)
+            self.assertTrue(fired);path=hook.waiting_path(h.config,h.payload);raw=path.read_bytes();inode=path.stat().st_ino
+            result=subprocess.run([sys.executable,recovery.__file__,'--config',str(h.config_path),'retry',
+                '--operation-id','example','--receipt-key',path.name.removesuffix('.waiting.json')],capture_output=True,text=True,timeout=15)
+            self.assertEqual(result.returncode,0,(point,result.stdout,result.stderr))
+            self.assertEqual((path.read_bytes(),path.stat().st_ino),(raw,inode));self.assertEqual(len(h.usage()),1)
+            self.assertEqual(recovery.inspect(h.config_now(),'sample-request')['counts']['collected'],1)
+            before=h.rows();self.collect(h);self.assertEqual(before,h.rows())
+
+    def test_selected_status_and_retry_recheck_config_root_actor_selection_and_raw(self):
+        h=self.fixture();self.collect(h);before=h.rows()
+        wait=hook.waiting_path(h.config,h.payload);key=wait.name.removesuffix('.waiting.json')
+        def denied():
+            self.assertEqual(recovery.inspect(h.config_now(),'sample-request')['counts']['needs_attention'],1)
+            with self.assertRaises((ValueError,OSError)):recovery.retry(h.config_now(),'example',key)
+            self.assertEqual(before,h.rows())
+        plan=copy.deepcopy(h.f.operation['plan'])
+        h.f.operation['plan']['usage_response']['accounting_source']='other';h.write_ledger();denied()
+        h.f.operation['plan']=plan;h.write_ledger()
+        config_raw=h.config_path.read_bytes();h.config_path.write_bytes(config_raw+b' ');denied();h.config_path.write_bytes(config_raw)
+        original=h.store.db.execute("SELECT body FROM records WHERE kind='actor' AND id='sample-worker'").fetchone()[0]
+        for field,value in [('role','frontend'),('provider','other'),('parent_id','other')]:
+            actor=json.loads(original);actor[field]=value
+            with h.store.db:h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-worker'",(json.dumps(actor),))
+            # The intended drift is part of the pre-refusal state.
+            changed=h.rows();before=changed;denied()
+            with h.store.db:h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-worker'",(original,))
+        root=json.loads(h.store.db.execute("SELECT body FROM records WHERE kind='actor' AND id='sample-coordinator'").fetchone()[0])
+        root['id']='other-root';h.store.import_bundle(dict(schema_version=1,requests=[],actors=[root],events=[]))
+        actor=json.loads(original);actor['parent_id']='other-root'
+        with h.store.db:h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-worker'",(json.dumps(actor),))
+        before=h.rows();denied()
+        with h.store.db:h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id='sample-worker'",(original,))
+        before=h.rows();source=h.f.source.read_bytes();h.f.rows[2]['payload']['model']='changed';h.f.save();denied()
+        h.f.source.write_bytes(source)
+        acquired=hook.acquired_response(h.config_now(),'example',h.f.operation)
+        raw_path=Path(acquired['path']);raw=raw_path.read_bytes();raw_path.chmod(0o644);denied();raw_path.chmod(0o600)
+        raw_path.write_bytes(raw+b' ');denied();raw_path.write_bytes(raw)
+        original_inode=raw_path.stat().st_ino;replacement=raw_path.with_suffix('.replacement');replacement.write_bytes(raw);replacement.chmod(0o600)
+        replacement.replace(raw_path);self.assertNotEqual(raw_path.stat().st_ino,original_inode);denied()
+
+
 class RecoveryTests(unittest.TestCase):
     def test_opted_original_saved_record_rejects_current_ownership_and_config_drift(self):
         for pending in (False, True):

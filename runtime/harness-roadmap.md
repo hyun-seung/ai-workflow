@@ -409,6 +409,12 @@ alias의 연결을 검사하며 공식 alias/실제 경로를 지원한다. 실�
 
 완료 시 수집은 [Orca·Codex Stop 연결](completion-hook.md)의 opt-in 경로를 구현하고 로컬 structured worker 한 건의 실제 자동 수입을 확인했다. 공식 plugin의 터미널 상태를 structured worker 완료로 간주하지 않으며, hook 정의 생성/검증과 프로젝트 활성화·신뢰·실제 이벤트 수입 검증을 구분한다. 전체 공급자나 모든 업무의 전역 hook은 아니다.
 
+새 응답 레코드 operation은 [명시 자동 선택](completion-hook.md#새-operation의-자동-응답-수집-v5v6)으로 기존 설치 Stop과
+v5/v6 검증기를 연결한다. native-default/동시성1, 공식 원문 snapshot의 유한 취득, 원래 Stop 대기 capsule과 재시작/DB replay
+경계를 합성 검사와 독립 코드 검토로 확인했다. 로컬 structured worker의 실제 original/followup 자동 수집, 무증가 replay·기존 행,
+종료/슬롯 반환과 config/정책 보존도 별도 확인했다. 0.14.0 수동 검증이나 bootstrap Stop을 이 새 경로 성공으로 소급하지 않는다.
+기존 배정/실패 이력과 전역 설정은 유지하며 다른 설치·전체 앱 지원·무손실·절감 실증으로 확대하지 않는다.
+
 기술 설계 명시 opt-in v1은 기존 standalone Orca Controller/Entry와 원래 guard/quota를 사용한다. 작은 risk/readiness/artifact 계약, 실제 작성/독립 검토와 구현 전 gate를 제공하며 UI 시안·최종 기능 검토는 별개다. 읽기 전용 과제의 실제 네 역할 연결은 위 범위에서 확인했고, Batch/profile/continuation/evidence-correction 조합과 제품 코드 변경을 포함한 실제 구현은 미검증·미지원 범위를 구분한다. 기존 연구·과거 실행을 새 gate 통과로 소급하지 않는다.
 
 

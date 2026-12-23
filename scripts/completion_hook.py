@@ -3,14 +3,16 @@
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import sqlite3
+import stat
 from pathlib import Path
 import sys
 import time
 
 from dispatch_usage import ROLE_IDS
-from lifecycle_io import digest, locked, private_file, read_json, save
+from lifecycle_io import digest, locked, now, private_file, read_json, save
 from native_record import identifier, read_session, inspect_session
 from trace_observation import read_input, reject_nonfinite
 from trace_store import Store
@@ -80,7 +82,26 @@ def forward_authorization(config, request_id, operation_id, plan):
             plan.get('project') != config['project'] or c['role'] == 'coordinator'):
         raise ValueError('usage_forward_unsupported_combination')
     forward_owner(config, request_id, c)
+    if 'usage_response' in plan:
+        response_selection(config, request_id, plan)
     return f
+
+
+def response_selection(config, request_id, plan):
+    selection = plan.get('usage_response')
+    if (not isinstance(selection, dict) or set(selection) != {'version','accounting_source','root_actor_id'} or
+            type(selection['version']) is not int or selection['version'] != 1 or
+            selection['accounting_source'] != 'token_usage_record'):
+        raise ValueError('usage_response_invalid_selection')
+    identifier(selection['root_actor_id'])
+    if (plan.get('action') != 'start' or plan.get('worktree') != 'current' or plan.get('agent') != 'codex' or
+            plan.get('model') is not None or plan.get('effort') is not None or
+            any(k in plan for k in ('development_profile','routing_choice','dispatch_brief','access_mode','reads')) or
+            'usage_forward' not in plan):
+        raise ValueError('usage_response_unsupported_combination')
+    root = forward_owner(config, request_id, validate_collection(plan.get('usage_collection')), worker_response=True)
+    if root != selection['root_actor_id']: raise ValueError('usage_response_root_changed')
+    return selection
 
 
 def forward_readiness(ledger, request_id, operation_id, plan, config_path, *, reserved=False):
@@ -90,6 +111,10 @@ def forward_readiness(ledger, request_id, operation_id, plan, config_path, *, re
             config['ledger'] != str(ledger.path) or config['coordinator'] != ledger.coordinator):
         raise ValueError('usage_forward_scope_mismatch')
     data = ledger.read()
+    if 'usage_response' in plan:
+        limits = data['requests'].get(request_id)
+        if limits is not None and limits.get('max_active_workers') != 1:
+            raise ValueError('usage_response_concurrency_one_required')
     if len(data['operations']) > 1000: raise ValueError('usage_forward_invalid_plan')
     op = data['operations'].get(operation_id)
     if reserved and (not op or op['state'] != 'launching' or op['request_id'] != request_id or op['plan'] != plan):
@@ -114,6 +139,311 @@ def bounded_save(path, value, project):
     if len((json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)+'\n').encode()) > 8*1024*1024:
         raise ValueError('usage_forward_payload_too_large')
     save(path, value, project)
+
+
+def immutable_bytes(path, raw, project):
+    """Publish private write-once custody; an interrupted publication is never replaced."""
+    from completion_diagnostics import directory_fd
+    path = checked_private_path(path, project)
+    if not 0 < len(raw) <= 8*1024*1024: raise ValueError('usage_response_storage_limit')
+    with directory_fd(path.parent) as parent:
+        info = os.fstat(parent)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError('usage_response_private_parent_required')
+        fd = os.open(path.name, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        with os.fdopen(fd, 'wb') as stream:
+            if stat.S_IMODE(os.fstat(stream.fileno()).st_mode) != 0o600:
+                raise ValueError('usage_response_private_file_required')
+            stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+        os.fsync(parent)
+
+
+def immutable_json(path, value, project, maximum=8*1024*1024):
+    raw = (json.dumps(value, sort_keys=True, allow_nan=False)+'\n').encode()
+    if len(raw) > maximum: raise ValueError('usage_response_storage_limit')
+    immutable_bytes(path, raw, project)
+
+
+def custody_json(path, project, maximum=8*1024*1024):
+    from native_record import strict_worker_snapshot, unique_object, reject_constant
+    raw, _ = strict_worker_snapshot(str(path), project)
+    if len(raw) > maximum: raise ValueError('usage_response_storage_limit')
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
+def response_paths(config, oid, operation):
+    f = forward_authorization(config, operation['request_id'], oid, operation['plan'])
+    key = digest(dict(coordinator=config['coordinator'], request=operation['request_id'], operation=oid,
+                      config_sha256=f['config_sha256']))
+    return Path(f['config_path']).parent / ('worker-response-'+key)
+
+
+def acquisition_binding(config, oid, operation):
+    selection = response_selection(config, operation['request_id'], operation['plan'])
+    return dict(operation_binding_sha256=digest(operation_binding(operation)),
+                config_sha256=operation['plan']['usage_forward']['config_sha256'], root_actor_id=selection['root_actor_id'])
+
+
+def acquired_response(config, oid, operation):
+    """Revalidate acquired bytes and native identity on every selected use."""
+    from native_record import strict_worker_snapshot, _launch_profile
+    base = response_paths(config, oid, operation)
+    row = custody_json(str(base)+'.acquired.json', config['project'])
+    expected = {'version','binding','command','path','sha256','bytes','identity','incarnation'}
+    if (not isinstance(row,dict) or set(row)!=expected or type(row['version']) is not int or row['version']!=1 or
+            row['binding']!=acquisition_binding(config,oid,operation) or row['path']!=str(base)+'.raw.json'):
+        raise ValueError('usage_response_acquisition_changed')
+    intent = custody_json(str(base)+'.acquiring.json', config['project'])
+    if (not isinstance(intent,dict) or type(intent.get('version')) is not int or
+            intent != dict(version=1,binding=row['binding'],path=row['path'],command=row['command'])):
+        raise ValueError('usage_response_acquisition_changed')
+    first=custody_json(str(base)+'.attempt-1.json',config['project'])
+    if (not isinstance(first,dict) or type(first.get('version')) is not int or type(first.get('attempt')) is not int or
+            first!=dict(version=1,intent=digest(intent),attempt=1)): raise ValueError('usage_response_acquisition_changed')
+    second=Path(str(base)+'.attempt-2.json')
+    if second.exists():
+        value=custody_json(second,config['project'])
+        if (not isinstance(value,dict) or type(value.get('version')) is not int or type(value.get('attempt')) is not int or
+                value!=dict(version=1,intent=digest(intent),attempt=2)): raise ValueError('usage_response_acquisition_changed')
+    command=row['command']
+    if (not isinstance(command,list) or len(command)!=9 or not isinstance(command[0],str) or
+            not Path(command[0]).is_absolute() or command[1:]!=[
+                'orchestration','worker-show','--dispatch',operation['dispatch_id'],'--full','--environment','local','--json']):
+        raise ValueError('usage_response_acquisition_changed')
+    raw, identity = strict_worker_snapshot(row['path'], config['project'])
+    if row['identity']!=identity or row['sha256']!=hashlib.sha256(raw).hexdigest() or row['bytes']!=len(raw):
+        raise ValueError('usage_response_acquisition_changed')
+    snapshot = json.loads(raw)
+    from dispatch_guard import receipt_binding, validate_acquisition_snapshot
+    if validate_acquisition_snapshot(snapshot,operation)!=row['incarnation']:
+        raise ValueError('usage_response_native_identity_changed')
+    receipt = operation.get('receipt')
+    if receipt_binding(receipt)!={k:operation.get(k) for k in ('task_id','dispatch_id','run_id')}:
+        raise ValueError('usage_response_native_identity_changed')
+    incarnation = row['incarnation']
+    if not isinstance(incarnation,str) or not incarnation.startswith('structured:'):
+        raise ValueError('usage_response_native_identity_changed')
+    identifier(incarnation.removeprefix('structured:'))
+    target=dict(task_id=operation['task_id'],dispatch_id=operation['dispatch_id'],
+                orca_session_id=incarnation.removeprefix('structured:'))
+    _launch_profile(raw,row['path'],target,'requested')
+    return row
+
+
+def selected_operation(config, oid, expected=None):
+    data = read_json(config['ledger']); bounded_json(data)
+    if (not isinstance(data,dict) or type(data.get('version')) is not int or data['version']!=1 or data.get('coordinator')!=config['coordinator'] or
+            not isinstance(data.get('operations'),dict) or len(data['operations'])>1000):
+        raise ValueError('hook_ledger_scope_mismatch')
+    op=data['operations'].get(oid)
+    if not isinstance(op,dict) or not isinstance(op.get('plan'),dict) or 'usage_response' not in op['plan']:
+        raise ValueError('usage_response_selection_changed')
+    if expected is not None and operation_binding(op)!=operation_binding(expected):
+        raise ValueError('hook_operation_binding_changed')
+    forward_authorization(config,op['request_id'],oid,op['plan'])
+    if data.get('requests',{}).get(op['request_id'],{}).get('max_active_workers')!=1:
+        raise ValueError('usage_response_concurrency_one_required')
+    return op
+
+
+def waiting_path(config, event):
+    key=digest(dict(session=event['session_id'],turn=event['turn_id']))
+    return Path(config['directory'])/(key+'.waiting.json')
+
+
+def waiting_binding(config, event, oid, op):
+    f=forward_authorization(config,op['request_id'],oid,op['plan'])
+    return dict(event=event,config=measurement_config(config),config_path=f['config_path'],
+                config_sha256=f['config_sha256'],operation_id=oid,request_id=op['request_id'],
+                plan_sha256=digest(op['plan']),selection=op['plan']['usage_response'])
+
+
+def read_waiting(config, event, oid=None, operation=None):
+    path=waiting_path(config,event)
+    if not path.exists() and not path.is_symlink(): return None
+    row=custody_json(path,config['project'],16384)
+    if (not isinstance(row,dict) or set(row)!={'version','kind','binding','observed_at'} or
+            type(row['version']) is not int or row['version']!=1 or row['kind']!='worker_response_stop_wait' or
+            not isinstance(row['binding'],dict) or not isinstance(row['observed_at'],str)):
+        raise ValueError('usage_response_waiting_changed')
+    b=row['binding']; selected=b.get('operation_id')
+    if oid is not None and selected!=oid: raise ValueError('usage_response_waiting_changed')
+    op=selected_operation(config,selected,operation)
+    if b!=waiting_binding(config,event,selected,op): raise ValueError('usage_response_waiting_changed')
+    return row
+
+
+def response_inventory(config):
+    from itertools import islice
+    paths=list(islice((p for p in Path(config['directory']).iterdir()
+        if p.name.endswith(('.receipt.json','.waiting.json'))),1001)) if Path(config['directory']).exists() else []
+    if len(paths)>1000: raise ValueError('usage_response_inventory_limit')
+    return paths
+
+
+def save_waiting(config,event,oid,op):
+    existing=read_waiting(config,event,oid,op)
+    if existing is not None: return existing
+    response_inventory(config)
+    # The output directory is the existing private lifecycle destination.
+    path=private_file(waiting_path(config,event),config['project'])
+    if len(response_inventory(config))>=1000: raise ValueError('usage_response_inventory_limit')
+    row=dict(version=1,kind='worker_response_stop_wait',binding=waiting_binding(config,event,oid,op),observed_at=now())
+    try: immutable_json(path,row,config['project'],16384)
+    except FileExistsError: return read_waiting(config,event,oid,op)
+    return row
+
+
+def automatic_choice(config,event,saved):
+    """Choose registered authority before parsing the selected counter family."""
+    data=read_json(config['ledger']); bounded_json(data)
+    if (not isinstance(data,dict) or type(data.get('version')) is not int or data['version']!=1 or data.get('coordinator')!=config['coordinator'] or
+            not isinstance(data.get('operations'),dict) or not isinstance(data.get('requests'),dict)):
+        raise ValueError('hook_ledger_scope_mismatch')
+    operations=data['operations']
+    selected=[(oid,op) for oid,op in operations.items() if isinstance(op,dict) and 'usage_response' in op.get('plan',{})]
+    if not selected and saved is None: return None
+    if len(operations)>1000: raise ValueError('usage_response_inventory_limit')
+    for oid,op in operations.items():
+        identifier(oid)
+        if not isinstance(op,dict) or not isinstance(op.get('plan'),dict): raise ValueError('invalid_hook_ledger_operation')
+    plausible=[(oid,op) for oid,op in operations.items() if op['plan'].get('usage_collection') is not None and
+        op.get('state') in {'launching','bound','unknown','not_started'}]
+    live_selected=any('usage_response' in op['plan'] for _,op in plausible)
+    if len(plausible)>1 and live_selected: raise ValueError('ambiguous_hook_operation')
+    source=None
+    try: source=read_session(config['project'],event['transcript_path'],event['session_id'])
+    except FileNotFoundError: pass
+    except ValueError as error:
+        if str(error)=='session_identity_or_project_mismatch':
+            if saved: raise ValueError('usage_response_source_excluded') from None
+            if not live_selected: return None
+            return dict(excluded=True)
+        if str(error)!='session_changed_during_read': raise
+    if source:
+        matches=select_operation(config,source)
+        if len(matches)>1: raise ValueError('ambiguous_hook_operation')
+        if matches:
+            oid,op=matches[0]
+            if any(other!=oid for other,_ in plausible): raise ValueError('ambiguous_hook_operation')
+            if 'usage_response' not in op['plan']:
+                if saved: raise ValueError('usage_response_selection_changed')
+                return None
+            candidates=matches
+        elif source['assignments']:
+            if not live_selected and saved is None: return None
+            unbound=(len(plausible)==1 and 'usage_response' in plausible[0][1]['plan'] and
+                plausible[0][1].get('state')=='launching' and plausible[0][1].get('task_id') is None and
+                plausible[0][1].get('dispatch_id') is None)
+            if not unbound:
+                if saved: raise ValueError('usage_response_source_excluded')
+                return dict(excluded=True)
+            candidates=[]
+        else: candidates=[]
+    else: candidates=[]
+    if not candidates:
+        if not live_selected and saved is None: return None
+        # Include old/new/unknown live registrations before choosing a provisional
+        # operation. Concurrency one constrains choice, never worker identity.
+        if saved:
+            oid=saved['binding']['operation_id'];op=selected_operation(config,oid)
+            if any(other!=oid for other,_ in plausible): raise ValueError('ambiguous_hook_operation')
+            candidates=[(oid,op)]
+        else:
+            if not plausible: return None
+            if len(plausible)!=1: raise ValueError('ambiguous_hook_operation')
+            oid,op=plausible[0]
+            if 'usage_response' not in op['plan']: return None
+            if op.get('state') not in {'launching','bound'}: raise ValueError('usage_response_native_binding_unresolved')
+            candidates=plausible
+    oid,op=candidates[0];op=selected_operation(config,oid,op)
+    if registered_root_session(config,event,[(oid,op)]):
+        if saved: raise ValueError('usage_response_source_excluded')
+        return dict(excluded=True)
+    if source is not None:
+        starts=[b for b in source['boundaries'] if b['kind']=='task_started' and b['turn_id']==event['turn_id']]
+        if len(starts)>1: raise ValueError('usage_response_source_conflict')
+        closed=starts and next((b for b in source['boundaries'] if b['line']>starts[0]['line']),None)
+        if closed and not source['assignments']: raise ValueError('usage_response_closed_unmatched')
+    return dict(operation_id=oid,operation=op,source=source)
+
+
+def registered_root_session(config,event,selected):
+    """Only validated, explicitly recorded provider-session evidence excludes roots."""
+    from trace_usage import validate_event, validate_store
+    store=Store(config['trace_db'],readonly=True)
+    try:
+        for oid,op in selected:
+            forward_authorization(config,op['request_id'],oid,op['plan'])
+            root=op['plan']['usage_response']['root_actor_id']
+            rows=store.db.execute("SELECT id,body FROM records WHERE kind='event' AND request_id=? LIMIT 1001",
+                                  (op['request_id'],)).fetchall()
+            if len(rows)>1000: raise ValueError('usage_response_inventory_limit')
+            for eid,body in rows:
+                row=json.loads(body)
+                if not isinstance(row,dict): raise ValueError('usage_response_source_conflict')
+                usage=row.get('detail',{}).get('usage') if isinstance(row.get('detail'),dict) else None
+                if (row.get('actor_id')!=root or not isinstance(usage,dict) or usage.get('scope')!='native_turn' or
+                        usage.get('role')!='coordinator' or usage.get('session_id')!=event['session_id']): continue
+                validate_event(row);validate_store(store,row)
+                if row.get('id')!=eid: raise ValueError('usage_response_source_conflict')
+                return True
+        return False
+    finally: store.close()
+
+
+def automatic_response(config,event,attempts,delay,observation,filename=None):
+    saved=read_waiting(config,event)
+    choice=automatic_choice(config,event,saved)
+    if choice is None: return None
+    if choice.get('excluded'): return dict(status='ignored',reason='positively_excluded_source')
+    oid,op=choice['operation_id'],choice['operation']
+    save_waiting(config,event,oid,op)
+    issue='waiting_source'
+    for attempt in range(attempts):
+        saved=read_waiting(config,event,oid,op)
+        choice=automatic_choice(config,event,saved)
+        current=selected_operation(config,oid,op)
+        if current.get('state') not in {'launching','bound','released'}:
+            raise ValueError('usage_response_native_binding_unresolved')
+        if current.get('state')=='launching': issue='waiting_native_binding'
+        else:
+            try: acquired=acquired_response(config,oid,current)
+            except FileNotFoundError: issue='waiting_snapshot'
+            else:
+                if filename is not None and filename!=acquired['path']: raise ValueError('worker_snapshot_changed')
+                source=choice['source']
+                if source is not None:
+                    targets=[a for a in source['assignments'] if (a['task_id'],a['dispatch_id'])==
+                             (current['task_id'],current['dispatch_id'])]
+                    if len(targets)>1: raise ValueError('missing_or_ambiguous_assignment')
+                    starts=[b for b in source['boundaries'] if b['kind']=='task_started' and b['turn_id']==event['turn_id']]
+                    if targets and len(starts)==1:
+                        return collect_response(config,dict(event,hook_event_name='Stop',stop_hook_active=False),
+                            attempts-attempt,delay,acquired['path'],observation)
+                issue='waiting_source'
+        if attempt+1<attempts: time.sleep(delay)
+    return dict(status='waiting',issue=issue,operation_id=oid,worker_exit_verified=False,task_acceptance_evaluated=False)
+
+
+def catchup_response(config,oid):
+    """One saved original event after capture; followup Stop cannot stand in for it."""
+    for path in sorted(response_inventory(config)):
+        if not path.name.endswith('.waiting.json'): continue
+        row=custody_json(path,config['project'],16384)
+        if not isinstance(row,dict) or not isinstance(row.get('binding'),dict):
+            raise ValueError('usage_response_waiting_changed')
+        if row.get('binding',{}).get('operation_id')!=oid: continue
+        event=row['binding']['event'];read_waiting(config,event,oid)
+        try: source=read_session(config['project'],event['transcript_path'],event['session_id'])
+        except FileNotFoundError: continue
+        op=selected_operation(config,oid)
+        targets=[a for a in source['assignments'] if (a['task_id'],a['dispatch_id'])==(op['task_id'],op['dispatch_id'])]
+        if len(targets)!=1: continue
+        starts=[b for b in source['boundaries'] if b['kind']=='task_started' and b['line']<targets[0]['line']]
+        if starts and starts[-1]['turn_id']==event['turn_id']:
+            return automatic_response(config,event,1,0,None)
+    return None
 
 
 def ignored_sessions(config):
@@ -481,6 +811,13 @@ class Invocation:
 def _collect(config, payload, attempts=5, delay=0.5, observation=None, *, accounting_source=None, worker_snapshot=None):
     if accounting_source is not None or worker_snapshot is not None:
         if accounting_source != 'token_usage_record': raise ValueError('invalid_accounting_source')
+        event=event_input(payload)
+        if Path(event['cwd']).resolve()!=Path(config['project']): return dict(status='ignored',reason='different_project')
+        if event['session_id'] in ignored_sessions(config): return dict(status='ignored',reason='explicit_session_exclusion')
+        # Explicit APIs keep their manual contract; selected operations require
+        # the same acquired custody as installed automatic delivery.
+        automatic=automatic_response(config,event,attempts,delay,observation,worker_snapshot)
+        if automatic is not None: return automatic
         return collect_response(config,payload,attempts,delay,worker_snapshot,observation)
     event = event_input(payload)
     observe(observation, 'bind_event', event)
@@ -488,6 +825,8 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None, *, accoun
         return dict(status='ignored', reason='different_project')
     if event['session_id'] in ignored_sessions(config):
         return dict(status='ignored', reason='explicit_session_exclusion')
+    automatic=automatic_response(config,event,attempts,delay,observation)
+    if automatic is not None: return automatic
     project = Path(config['project'])
     # Ignore unregistered sessions without creating per-session files. A short
     # bounded grace period covers a Stop racing the managed launch receipt.
@@ -496,7 +835,12 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None, *, accoun
             observe(observation, 'phase', 'source')
             source = read_session(project, event['transcript_path'], event['session_id'])
             observe(observation, 'phase', 'registration')
-            if select_operation(config, source): break
+            automatic=automatic_response(config,event,attempts-attempt,delay,observation)
+            if automatic is not None: return automatic
+            registered=select_operation(config, source)
+            if any('usage_response' in op['plan'] for _,op in registered):
+                return automatic_response(config,event,attempts-attempt,delay,observation)
+            if registered: break
         except ValueError as error:
             if str(error) != 'session_changed_during_read': raise
         if attempt + 1 < attempts: time.sleep(delay)
@@ -644,11 +988,21 @@ def response_operation_evidence(config, source, oid, operation):
     root=forward_owner(config,operation['request_id'],operation['plan']['usage_collection'],worker_response=True)
     if 'usage_forward' in operation['plan']:
         forward_authorization(config,operation['request_id'],oid,operation['plan'])
+    if 'usage_response' in operation['plan']:
+        selected_operation(config,oid,operation)
+        acquired_response(config,oid,operation)
     return dict(operation_id=oid,operation=operation,root_actor_id=root)
 
 
 def fresh_response_pin(config, event, oid, operation, pin, *, manual=False):
     from native_record import worker_evidence
+    if 'usage_response' in operation['plan']:
+        if read_waiting(config,event,oid,operation) is None: raise ValueError('usage_response_waiting_missing')
+        current=selected_operation(config,oid,operation)
+        acquired=acquired_response(config,oid,current)
+        if (pin['path']!=acquired['path'] or pin['sha256']!=acquired['sha256'] or
+                pin['identity']!=acquired['identity'] or pin['bytes']!=acquired['bytes']):
+            raise ValueError('usage_response_acquisition_changed')
     source=read_session(config['project'],event['transcript_path'],event['session_id'],accounting_source='token_usage_record')
     candidates=([item for item in select_operation(config,source) if
         (item[1]['task_id'],item[1]['dispatch_id'])==(operation['task_id'],operation['dispatch_id'])]
@@ -688,6 +1042,10 @@ def response_anchor(config, oid, operation, pin):
         if row['status']=='collected':
             from trace_usage import event_id
             if row['event_id']!=event_id(u['measurement_key']): raise ValueError('usage_forward_receipt_mismatch')
+            if 'usage_response' in operation['plan']:
+                store=Store(config['trace_db'],readonly=True)
+                try: verify_collected_event(row,operation,u,store)
+                finally: store.close()
         verify_saved_measurement(config,event,operation,record,worker_snapshot_evidence=pin)
         anchors.append((event,record))
     if len(anchors)>1: raise ValueError('usage_forward_receipt_mismatch')
@@ -774,6 +1132,24 @@ def verify_response_anchor(config,event,operation,usage,pin):
         raise ValueError('usage_forward_receipt_mismatch')
 
 
+def selected_stop_pin(config,event,oid,operation,source,filename):
+    """Prove an original assignment or genuine anchor without publishing a pin."""
+    from native_record import worker_evidence
+    targets=[a for a in source['assignments'] if (a['task_id'],a['dispatch_id'])==(operation['task_id'],operation['dispatch_id'])]
+    if not targets: return None
+    if len(targets)!=1: raise ValueError('missing_or_ambiguous_assignment')
+    evidence=response_operation_evidence(config,source,oid,operation)
+    pin,_,_=worker_evidence(source,targets[0],evidence,filename,operation['request_id'],operation['plan']['usage_collection']['role'])
+    original=[b for b in source['boundaries'] if b['kind']=='task_started' and b['line']<targets[0]['line']]
+    if not original: raise ValueError('usage_response_source_conflict')
+    if original[-1]['turn_id']!=event['turn_id'] and response_anchor(config,oid,operation,pin) is None:
+        starts=[b for b in source['boundaries'] if b['kind']=='task_started' and b['turn_id']==event['turn_id']]
+        closed=starts and next((b for b in source['boundaries'] if b['line']>starts[0]['line']),None)
+        if closed: raise ValueError('usage_response_closed_unmatched')
+        return None
+    return pin
+
+
 def collect_response(config,payload,attempts,delay,filename,observation):
     from native_record import worker_evidence
     event=event_input(payload); observe(observation,'bind_event',event)
@@ -784,6 +1160,14 @@ def collect_response(config,payload,attempts,delay,filename,observation):
     if len(candidates)>1: raise ValueError('ambiguous_hook_operation')
     if not candidates: return dict(status='ignored',reason='no_registered_dispatch')
     oid,operation=candidates[0]; project=config['project']
+    if 'usage_response' in operation['plan']:
+        selected_operation(config,oid,operation)
+        if read_waiting(config,event,oid,operation) is None: raise ValueError('usage_response_waiting_missing')
+        acquired=acquired_response(config,oid,operation)
+        if filename!=acquired['path']: raise ValueError('worker_snapshot_changed')
+        if selected_stop_pin(config,event,oid,operation,source,filename) is None:
+            return dict(status='waiting',issue='waiting_source',operation_id=oid,
+                        worker_exit_verified=False,task_acceptance_evaluated=False)
     key=digest(dict(session=event['session_id'],turn=event['turn_id']))
     path=private_file(Path(config['directory'])/(key+'.receipt.json'),project)
     binding=dict(event=event,config=measurement_config(config))
@@ -903,7 +1287,7 @@ def main(argv=None):
         result = _collect(config, payload, observation=observation)
         observe(observation, 'finish', result=result)
         # Stop hook stdout is JSON, never a continuation or permission decision.
-        if result['status'] == 'pending':
+        if result['status'] in {'pending','waiting'}:
             print(json.dumps({'systemMessage': 'Usage collection pending: source turn is unregistered or not closed.'}))
         else: print('{}')
         return 0

@@ -87,6 +87,8 @@ def collected(config, key, row, op, store):
     from trace_usage import validate_worker_metadata
     validate_worker_metadata(record,usage)
     if row['version']==2:
+        if 'usage_response' in op['plan'] and hook.read_waiting(config,row['binding']['event'],row['operation_id'],op) is None:
+            raise ValueError('usage_response_waiting_missing')
         hook.saved_record(config,row['binding']['event'],row['operation_id'],op,record,worker_snapshot_evidence=row['worker_snapshot_evidence'])
         hook.verify_response_anchor(config,row['binding']['event'],op,usage,row['worker_snapshot_evidence'])
         hook.verify_saved_measurement(config,row['binding']['event'],op,record,worker_snapshot_evidence=row['worker_snapshot_evidence'])
@@ -216,6 +218,9 @@ def actions(operations, rows):
                                else 'inspect_native_receipt', reason=op['reason']))
         for row in observed:
             if row['status'] == 'collected': continue
+            if row['status']=='waiting':
+                result.append(dict(operation_id=oid,receipt_key=row['receipt_key'],action='retry_saved_waiting',reason=row['reason']))
+                continue
             result.append(dict(operation_id=oid, receipt_key=row['receipt_key'],
                                action='retry_saved_receipt' if row['status'] == 'pending' and
                                op['status'] == 'pending' and len(observed) == 1 else
@@ -240,6 +245,8 @@ def recovery_plan(operations, suggested_actions):
             disposition, condition = 'blocked_native_binding', 'exact_native_launch_binding_confirmed'
         elif retryable:
             disposition, condition = 'explicit_retry_available', 'pinned_source_ready_for_revalidation'
+        elif op['status']=='waiting':
+            disposition, condition = 'unmeasured_saved_stop', 'guard_refresh_if_snapshot_absent_then_retry_exact_saved_stop'
         else:
             disposition, condition = 'inspection_required', 'binding_storage_or_receipt_ambiguity_resolved'
         item = dict(operation_id=op['operation_id'], disposition=disposition,
@@ -262,7 +269,8 @@ def inspect(config, request_id=None):
     if request_id is not None and not selected: raise ValueError('no_registered_usage_operations_for_request')
     rows, errors = [], []
     response_pins={}
-    paths = sorted(islice(Path(config['directory']).glob('*.receipt.json'), MAX_ITEMS + 1))
+    inventory=hook.response_inventory(config)
+    paths = sorted(p for p in inventory if p.name.endswith('.receipt.json'))
     if len(paths) > MAX_ITEMS: raise ValueError('recovery_receipt_limit_exceeded')
     store = Store(config['trace_db'], readonly=True)
     try:
@@ -277,6 +285,8 @@ def inspect(config, request_id=None):
                 if oid not in selected: raise ValueError('receipt_not_bound_to_registered_operation')
                 op = selected[oid]['operation']; item['operation_id'] = oid
                 bound(row, oid, op)
+                if 'usage_response' in op['plan']:
+                    if hook.read_waiting(config,row['binding']['event'],oid,op) is None: raise ValueError('usage_response_waiting_missing')
                 if not selected[oid]['ready']: raise ValueError('operation_not_ready_for_collection')
                 if row['status'] == 'collected':
                     collected(config, key, row, op, store)
@@ -292,6 +302,38 @@ def inspect(config, request_id=None):
                 item.update(status='needs_attention', reason=issue(error))
                 if 'operation_id' not in item: errors.append(dict(receipt_key=key, reason=issue(error)))
             rows.append(item)
+        receipt_keys={p.name.removesuffix('.receipt.json') for p in paths}
+        for path in sorted(p for p in inventory if p.name.endswith('.waiting.json')):
+            key=path.name.removesuffix('.waiting.json')
+            if key in receipt_keys: continue
+            item=dict(receipt_key=key,status='needs_attention')
+            try:
+                saved=hook.custody_json(path,config['project'],16384)
+                event=saved['binding']['event'];oid=saved['binding']['operation_id']
+                if oid in ops and oid not in selected: continue
+                if oid not in selected: raise ValueError('receipt_not_bound_to_registered_operation')
+                item['operation_id']=oid
+                if path!=hook.waiting_path(config,event): raise ValueError('recovery_receipt_key_or_project_mismatch')
+                hook.event_input(dict(event,hook_event_name='Stop',stop_hook_active=False))
+                if Path(event['cwd']).resolve()!=Path(config['project']) or event['session_id'] in hook.ignored_sessions(config):
+                    raise ValueError('usage_response_source_excluded')
+                hook.read_waiting(config,event,oid,selected[oid]['operation'])
+                choice=hook.automatic_choice(config,event,saved)
+                op=selected[oid]['operation']
+                if op['state']=='launching': reason='waiting_native_binding'
+                elif not selected[oid]['ready']: raise ValueError('usage_response_native_binding_unresolved')
+                else:
+                    try: acquired=hook.acquired_response(config,oid,op)
+                    except FileNotFoundError: reason='waiting_snapshot'
+                    else:
+                        if choice['source'] is not None:
+                            hook.selected_stop_pin(config,event,oid,op,choice['source'],acquired['path'])
+                        reason='waiting_source'
+                item.update(status='waiting',reason=reason)
+            except (OSError,ValueError,KeyError,TypeError,RecursionError,sqlite3.Error) as error:
+                item.update(status='needs_attention',reason=issue(error))
+                if 'operation_id' not in item: errors.append(dict(receipt_key=key,reason=issue(error)))
+            rows.append(item)
         coordinator_count, coordinator_errors = coordinator_coverage(
             store, {request_id} if request_id is not None else
             {item['operation']['request_id'] for item in selected.values()}, registered_operations=selected)
@@ -300,7 +342,7 @@ def inspect(config, request_id=None):
     for oid, item in selected.items():
         observed = [r for r in rows if r.get('operation_id') == oid]
         states = {r['status'] for r in observed}
-        status = 'needs_attention' if 'needs_attention' in states else 'pending' if 'pending' in states else 'collected' if states else 'missing' if item['ready'] else 'not_ready'
+        status = 'needs_attention' if 'needs_attention' in states else 'waiting' if 'waiting' in states else 'pending' if 'pending' in states else 'collected' if states else 'missing' if item['ready'] else 'not_ready'
         operations.append(dict(operation_id=oid, request_id=item['operation']['request_id'], status=status,
                                reason='no_received_stop_receipt' if status == 'missing' else 'launch_not_confirmed' if status == 'not_ready' else None,
                                received_receipts=len(observed)))
@@ -316,12 +358,14 @@ def inspect(config, request_id=None):
             operations[-1].update(collection_scope='operation', hook_delivery='unverified',
                 collection_boundary='original_anchor_and_received_closed_worker_Stop_only', original_stop_status=anchor_status)
     counts = {name:sum(o['status'] == name for o in operations) for name in ('collected', 'pending', 'missing', 'not_ready', 'needs_attention')}
+    if any('usage_response' in i['operation']['plan'] for i in selected.values()):
+        counts['waiting']=sum(o['status']=='waiting' for o in operations)
     state = 'no_registered_operations' if not operations and not errors and not coordinator_errors else 'attention_required' if errors or coordinator_errors or any(o['status'] != 'collected' for o in operations) else 'observed_receipts_verified'
     request_state = 'no_registered_operations' if not operations and not coordinator_errors else 'attention_required' if coordinator_errors or any(
         o['status'] != 'collected' for o in operations) else 'observed_receipts_verified'
     suggested = actions(operations, rows)
     plan=recovery_plan(operations,suggested)
-    if response_pins: plan['source_reads']=True
+    if response_pins or any(r['status']=='waiting' for r in rows): plan['source_reads']=True
     return dict(version=1, observed_at=now(), status=state,
                 request_status=request_state, unassociated_receipts=errors,
                 suggested_actions=suggested, recovery_plan=plan,
@@ -336,6 +380,17 @@ def inspect(config, request_id=None):
 
 def retry(config, operation_id, key):
     identifier(operation_id)
+    if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{64}',key): raise ValueError('invalid_receipt_key')
+    waiting=Path(config['directory'])/(key+'.waiting.json')
+    if waiting.exists() or waiting.is_symlink():
+        saved=hook.custody_json(waiting,config['project'],16384)
+        event=saved['binding']['event']
+        if waiting!=hook.waiting_path(config,event): raise ValueError('recovery_receipt_key_or_project_mismatch')
+        hook.read_waiting(config,event,operation_id)
+        result=hook.collect(config,dict(event,hook_event_name='Stop',stop_hook_active=False),attempts=1,delay=0)
+        if result['status'] not in {'waiting','pending','collected'}: raise ValueError('recovery_did_not_collect_registered_event')
+        return dict(outcome=result['status'],operation_id=operation_id,key=key,
+                    worker_exit_verified=False,task_acceptance_evaluated=False)
     # Require a previously pinned event; no new source paths or guessed bindings.
     row = receipt(config, key); ops = catalog(config)
     if operation_id not in ops or not ops[operation_id]['ready']: raise ValueError('operation_not_ready_for_collection')

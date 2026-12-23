@@ -2,12 +2,18 @@
 """Reserve a bounded local Orca assignment before making one native call."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import selectors
+import signal
+import shutil
 import stat
 import subprocess
 import sys
+import time
 import unicodedata
 
 from harness_policy import load as load_policy
@@ -217,6 +223,11 @@ class Ledger:
             raise ValueError('explicit_positive_delegation_limits_required')
         with self.lock():
             data = self.read()
+            if 'usage_response' in plan:
+                if 'usage_forward' not in plan: raise ValueError('usage_response_invalid_options')
+                if limits['max_active_workers']!=1: raise ValueError('usage_response_concurrency_one_required')
+                from completion_hook import forward_readiness
+                forward_readiness(self,request_id,operation_id,plan,plan['usage_forward']['config_path'])
             known = data['requests'].get(request_id)
             if known and known != limits:
                 raise ValueError('request_limits_changed_replan_explicitly')
@@ -324,6 +335,9 @@ class Ledger:
             return operation
 
     def refresh(self, operation_id, cli):
+        operation=self.read()['operations'][operation_id]
+        if 'usage_response' in operation['plan']:
+            return refresh_response(self,operation_id,cli)
         with self.lock():
             data = self.read(); operation = data['operations'][operation_id]
             if operation['state'] == 'released':
@@ -466,14 +480,193 @@ def invoke_stop(cli, project, dispatch_id):
     return receipt, result.returncode
 
 
+def response_stdout(command, project):
+    """Finite raw native acquisition, including inherited pipes and owned children."""
+    child=subprocess.Popen(command,cwd=project,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+    output=bytearray();size=0;deadline=time.monotonic()+10
+    try:
+        with selectors.DefaultSelector() as selector:
+            for stream in (child.stdout,child.stderr):
+                os.set_blocking(stream.fileno(),False);selector.register(stream,selectors.EVENT_READ)
+            while selector.get_map():
+                remaining=deadline-time.monotonic()
+                if remaining<=0: raise ValueError('usage_response_capture_timeout')
+                for key,_ in selector.select(remaining):
+                    raw=os.read(key.fd,65536)
+                    if not raw: selector.unregister(key.fileobj);continue
+                    size+=len(raw)
+                    if size>8*1024*1024: raise ValueError('usage_response_capture_limit')
+                    if key.fileobj is child.stdout: output.extend(raw)
+        remaining=deadline-time.monotonic()
+        if remaining<=0: raise ValueError('usage_response_capture_timeout')
+        if child.wait(timeout=remaining)!=0: raise ValueError('usage_response_capture_failed')
+        return bytes(output)
+    finally:
+        # This process group belongs solely to the acquisition, never the worker.
+        try: os.killpg(child.pid,signal.SIGKILL)
+        except ProcessLookupError: pass
+        child.wait(timeout=2)
+        child.stdout.close();child.stderr.close()
+
+
+def acquire_response(ledger,oid,cli,*,retry=False):
+    import completion_hook as hook
+    from native_record import strict_worker_snapshot, _launch_profile
+    op=ledger.read()['operations'][oid]
+    if op.get('state') not in {'bound','released'} or not op.get('dispatch_id'):
+        raise ValueError('usage_response_native_binding_unresolved')
+    config=hook.forward_config(op['plan']['usage_forward']['config_path'])[0]
+    hook.selected_operation(config,oid,op)
+    base=hook.response_paths(config,oid,op)
+    command=[response_cli(cli),'orchestration','worker-show','--dispatch',op['dispatch_id'],
+             '--full','--environment','local','--json']
+    binding=hook.acquisition_binding(config,oid,op)
+    intent=dict(version=1,binding=binding,path=str(base)+'.raw.json',command=command)
+    with locked(str(base)+'.acquisition.lock',ledger.project):
+        if Path(str(base)+'.acquired.json').exists(): return hook.acquired_response(config,oid,op)
+        intent_path=Path(str(base)+'.acquiring.json')
+        raw_path=Path(intent['path'])
+        had_intent=intent_path.exists()
+        if intent_path.exists():
+            prior=hook.custody_json(intent_path,ledger.project)
+            if not isinstance(prior,dict) or type(prior.get('version')) is not int or prior!=intent:
+                raise ValueError('usage_response_acquisition_changed')
+        elif raw_path.exists(): raise ValueError('usage_response_orphan_without_intent')
+        else: hook.immutable_json(intent_path,intent,ledger.project)
+        if raw_path.exists() and (not had_intent or not Path(str(base)+'.attempt-1.json').exists()):
+            raise ValueError('usage_response_orphan_without_intent')
+        attempts=[Path(str(base)+'.attempt-'+str(n)+'.json') for n in (1,2)]
+        used=sum(p.exists() for p in attempts)
+        if used==1 and attempts[1].exists(): raise ValueError('usage_response_acquisition_changed')
+        for n,p in enumerate(attempts[:used],1):
+            prior=hook.custody_json(p,ledger.project)
+            if (not isinstance(prior,dict) or type(prior.get('version')) is not int or type(prior.get('attempt')) is not int or
+                    prior!=dict(version=1,intent=digest(intent),attempt=n)):
+                raise ValueError('usage_response_acquisition_changed')
+        if not raw_path.exists():
+            if (not retry and used) or used>=2: raise ValueError('usage_response_capture_attempts_exhausted')
+            hook.immutable_json(attempts[used],dict(version=1,intent=digest(intent),attempt=used+1),ledger.project)
+            try:
+                raw=response_stdout(command,str(ledger.project))
+                # Validate shape before publishing; never turn a worker-start
+                # receipt into worker-show data or repair interrupted raw bytes.
+                from native_record import bounded_json_depth
+                bounded_json_depth(raw)
+                snapshot=json.loads(raw,object_pairs_hook=unique_object,parse_constant=reject_constant)
+                validate_acquisition_snapshot(snapshot,op)
+                hook.immutable_bytes(raw_path,raw,ledger.project)
+            except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired,RecursionError) as error:
+                hook.immutable_json(str(base)+'.outcome-'+str(used+1)+'.json',
+                    dict(version=1,attempt=used+1,outcome='failed',issue=hook.reason_code(error,'collection')),ledger.project)
+                raise
+            hook.immutable_json(str(base)+'.outcome-'+str(used+1)+'.json',
+                dict(version=1,attempt=used+1,outcome='captured'),ledger.project)
+        raw,identity=strict_worker_snapshot(str(raw_path),ledger.project)
+        snapshot=json.loads(raw,object_pairs_hook=unique_object,parse_constant=reject_constant)
+        incarnation=validate_acquisition_snapshot(snapshot,op)
+        target=dict(task_id=op['task_id'],dispatch_id=op['dispatch_id'],orca_session_id=incarnation.removeprefix('structured:'))
+        _launch_profile(raw,str(raw_path),target,'requested')
+        hook.selected_operation(config,oid,op)
+        row=dict(version=1,binding=binding,command=command,path=str(raw_path),sha256=hashlib.sha256(raw).hexdigest(),
+                 bytes=len(raw),identity=identity,incarnation=incarnation)
+        hook.immutable_json(str(base)+'.acquired.json',row,ledger.project)
+        return hook.acquired_response(config,oid,op)
+
+
+def validate_acquisition_snapshot(snapshot,op):
+    if not isinstance(snapshot,dict) or snapshot.get('ok') is not True or not isinstance(snapshot.get('result'),dict):
+        raise ValueError('usage_response_native_identity_changed')
+    result=snapshot['result'];dispatch=result.get('dispatch',{});worker=result.get('worker',{})
+    observation=result.get('observation');host=dispatch.get('hostScope') if isinstance(dispatch,dict) else None
+    options=worker.get('startOptions') if isinstance(worker,dict) else None
+    launch=options.get('launch') if isinstance(options,dict) else None
+    requested=launch.get('requested') if isinstance(launch,dict) else None
+    if not all(isinstance(v,dict) for v in (dispatch,worker,observation,host,requested)):
+        raise ValueError('usage_response_native_identity_changed')
+    incarnation=dispatch.get('processIncarnation')
+    if (dispatch.get('id')!=op['dispatch_id'] or dispatch.get('taskId')!=op['task_id'] or
+            worker.get('dispatchId')!=op['dispatch_id'] or host.get('kind')!='local' or
+            observation.get('exactWorker') is not True or
+            not isinstance(incarnation,str) or not incarnation.startswith('structured:') or
+            requested.get('agent')!='codex'):
+        raise ValueError('usage_response_native_identity_changed')
+    identifier(incarnation.removeprefix('structured:'))
+    for obj in (dispatch,worker):
+        if 'runId' in obj and obj['runId']!=op['run_id']: raise ValueError('usage_response_native_identity_changed')
+    return incarnation
+
+
+def response_readiness(ledger,oid,cli,*,retry=False):
+    import completion_hook as hook
+    op=ledger.read()['operations'][oid]
+    try:
+        config=hook.forward_config(op['plan']['usage_forward']['config_path'])[0]
+        existed=Path(str(hook.response_paths(config,oid,op))+'.acquired.json').exists()
+        acquire_response(ledger,oid,cli,retry=retry)
+    except (OSError,ValueError,KeyError,TypeError,RecursionError,subprocess.TimeoutExpired,hook.sqlite3.Error):
+        # Capture readiness cannot change native receipt/state, return code,
+        # quota, exit evidence, or authorize another worker submission.
+        return dict(op,usage_response_readiness='unavailable',usage_response_issue='usage_response_evidence_unavailable')
+    if not existed:
+        try: hook.catchup_response(config,oid)
+        except (OSError,ValueError,KeyError,TypeError,RecursionError,hook.sqlite3.Error):
+            return dict(op,usage_response_readiness='acquired',usage_response_issue='usage_response_catchup_unavailable')
+    return dict(op,usage_response_readiness='acquired')
+
+
+def response_cli(cli):
+    value=str(cli)
+    selected=shutil.which(value) if os.sep not in value else value
+    if selected is None: raise ValueError('usage_response_cli_unavailable')
+    return str(Path(selected).resolve(strict=True))
+
+
+def refresh_response(ledger,oid,cli):
+    import completion_hook as hook
+    op=ledger.read()['operations'][oid]
+    if not op.get('dispatch_id') or op.get('state') in {'unknown','not_started','launching'}:
+        raise ValueError('unknown_start_requires_native_receipt_inspection')
+    current=response_readiness(ledger,oid,cli,retry=True)
+    if op['state']=='released': return current
+    acquired=None
+    command=[response_cli(cli),'orchestration','worker-show','--dispatch',op['dispatch_id'],
+             '--full','--environment','local','--json']
+    if current['usage_response_readiness']=='acquired':
+        config=hook.forward_config(op['plan']['usage_forward']['config_path'])[0]
+        acquired=hook.acquired_response(config,oid,op);command=acquired['command']
+    # Acquisition may have captured a live worker. Exit still needs a fresh
+    # official observation; it never replaces the acquired accounting snapshot.
+    raw=response_stdout(command,str(ledger.project))
+    from native_record import bounded_json_depth
+    bounded_json_depth(raw)
+    snapshot=json.loads(raw,object_pairs_hook=unique_object,parse_constant=reject_constant)
+    incarnation=validate_acquisition_snapshot(snapshot,op)
+    if acquired is not None and incarnation!=acquired['incarnation']:
+        raise ValueError('usage_response_native_identity_changed')
+    try: exited(snapshot,op['task_id'],op['dispatch_id'])
+    except ValueError as error:
+        if str(error)!='worker_exit_unconfirmed': raise
+        return dict(current,release='unconfirmed')
+    with ledger.lock():
+        data=ledger.read();actual=data['operations'][oid]
+        if hook.operation_binding(actual)!=hook.operation_binding(op): raise ValueError('operation_changed_during_refresh')
+        if actual['state']!='released':
+            actual.update(state='released',outcome=snapshot['result']['worker']['state'],updated_at=now(),
+                exit_evidence=dict(observed_at=now(),dispatch_id=op['dispatch_id'],exact_worker=True))
+            ledger.write(data)
+    return dict(actual,**{k:v for k,v in current.items() if k.startswith('usage_response_')})
+
+
 def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_invoke=None, *, completion_hook_config=None):
     forward = 'usage_forward' in plan
+    if 'usage_response' in plan and not forward: raise ValueError('usage_response_invalid_options')
     if forward:
         from completion_hook import forward_readiness
         if completion_hook_config is None: raise ValueError('usage_forward_invalid_options')
         forward_readiness(ledger, request_id, operation_id, plan, completion_hook_config)
     elif completion_hook_config is not None:
         raise ValueError('usage_forward_invalid_options')
+    if 'usage_response' in plan: cli=response_cli(cli)
     brief = plan.get('dispatch_brief')
     if brief is not None:
         from dispatch_brief import revalidate, require
@@ -488,6 +681,10 @@ def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_inv
         revalidate(brief, text)
     operation, fresh = ledger.reserve(request_id, operation_id, plan, limits)
     if not fresh:
+        if 'usage_response' in plan and operation['state'] in {'bound','released'}:
+            from completion_hook import forward_config, acquired_response
+            config=forward_config(plan['usage_forward']['config_path'])[0]
+            acquired_response(config,operation_id,operation)
         return dict(operation, replay=True)
     try:
         if before_invoke is not None:
@@ -507,7 +704,10 @@ def launch(ledger, request_id, operation_id, plan, text, limits, cli, before_inv
             receipt, code = invoke(cli, plan, text)
     except (OSError, subprocess.TimeoutExpired):
         receipt, code = {'error': {'code': 'transport_outcome_unknown'}}, None
-    return dict(ledger.capture(operation_id, receipt, code), replay=False)
+    captured=ledger.capture(operation_id, receipt, code)
+    if 'usage_response' in plan and captured['state']=='bound':
+        captured=response_readiness(ledger,operation_id,cli)
+    return dict(captured,replay=False)
 
 
 def make_plan(args, ledger):
@@ -595,12 +795,22 @@ def make_plan(args, ledger):
 def forward_plan(args, ledger, plan):
     scope = getattr(args, 'usage_forward_scope', None)
     config = getattr(args, 'completion_hook_config', None)
+    response = getattr(args, 'usage_accounting_source', None)
+    if response is not None and (response!='token_usage_record' or scope!='operation' or config is None):
+        raise ValueError('usage_response_invalid_options')
     if scope is None and config is None: return plan
     if scope != 'operation' or config is None: raise ValueError('usage_forward_invalid_options')
     from completion_hook import prepare_forward_collection, forward_readiness
     old = ledger.read()['operations'].get(args.operation_id)
+    if response is not None:
+        from completion_hook import forward_config, forward_owner
+        current=forward_config(config)[0]
+        selection=dict(version=1,accounting_source=response,root_actor_id=forward_owner(current,args.request_id,
+            plan.get('usage_collection'),worker_response=True))
+        plan=dict(plan,usage_response=selection)
     if old:
         if 'usage_forward' not in old['plan']: raise ValueError('usage_forward_new_operation_required')
+        if ('usage_response' in old['plan']) != (response is not None): raise ValueError('usage_response_new_operation_required')
         plan = dict(plan, usage_forward=old['plan']['usage_forward'])
         forward_readiness(ledger, args.request_id, args.operation_id, plan, config)
         return plan
@@ -609,6 +819,8 @@ def forward_plan(args, ledger, plan):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
+        if getattr(self, 'response_errors', False):
+            self.exit(2, 'Delegation stopped: usage_response_invalid_arguments\n')
         if getattr(self, 'forward_errors', False):
             self.exit(2, 'Delegation stopped: usage_forward_invalid_arguments\n')
         if getattr(self, 'brief_errors', False):
@@ -623,6 +835,9 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     p=Parser(description=__doc__)
+    p.response_errors=any(len(option)>2 and '--usage-accounting-source'.startswith(option) and
+        not '--usage-forward-scope'.startswith(option)
+        for option in (a.partition('=')[0] for a in argv))
     p.forward_errors = any(len(option)>2 and any(flag.startswith(option) for flag in
         ('--usage-forward-scope', '--completion-hook-config')) for option in (a.partition('=')[0] for a in argv))
     p.development_errors = any(len(option)>2 and any(flag.startswith(option) for flag in ('--development-state','--development-stage-id'))
@@ -660,6 +875,7 @@ def main(argv=None):
         q.add_argument('--usage-role');q.add_argument('--usage-actor-id');q.add_argument('--usage-task-title')
         q.add_argument('--usage-forward-scope', choices=['operation'])
         q.add_argument('--completion-hook-config')
+        q.add_argument('--usage-accounting-source',choices=['token_usage_record'])
         q.add_argument('--routing-choice-file',type=Path)
         q.add_argument('--routing-revision',type=int)
         q.add_argument('--routing-proposal')
@@ -673,12 +889,20 @@ def main(argv=None):
     q=sub.add_parser('stop');q.add_argument('--operation-id',required=True)
     sub.add_parser('status')
     for parser in sub.choices.values():
+        parser.response_errors = p.response_errors
         parser.forward_errors = p.forward_errors
         parser.brief_errors = p.brief_errors
         parser.access_errors = p.access_errors
         parser.development_errors = p.development_errors
     args=p.parse_args(argv)
     try:
+        if p.response_errors:
+            if (args.command!='start' or args.worktree!='current' or args.agent!='codex' or args.model is not None or
+                    args.effort is not None or args.dispatch_brief or args.access_mode or args.reads or
+                    any(getattr(args,k,None) is not None for k in ('routing_choice_file','routing_revision','routing_proposal','routing_proposal_version')) or
+                    args.usage_forward_scope!='operation' or not args.completion_hook_config or not args.usage_role or
+                    not args.usage_actor_id or not args.usage_task_title):
+                raise ValueError('usage_response_unsupported_combination')
         if p.development_errors:
             if not getattr(args,'development_state',None) or not getattr(args,'development_stage_id',None):
                 raise ValueError('development_control_declaration_required')
@@ -727,7 +951,10 @@ def main(argv=None):
             else:
                 extra = dict(completion_hook_config=args.completion_hook_config) if p.forward_errors else {}
                 op=launch(ledger,args.request_id,args.operation_id,plan,text,policy['limits'],cli,**extra)
-        print(json.dumps({k:op.get(k) for k in ('state','task_id','dispatch_id','run_id','outcome','replay','release','cancellation_evidence')},ensure_ascii=False))
+        output={k:op.get(k) for k in ('state','task_id','dispatch_id','run_id','outcome','replay','release','cancellation_evidence')}
+        if 'usage_response_readiness' in op:
+            output.update({k:op[k] for k in ('usage_response_readiness','usage_response_issue') if k in op})
+        print(json.dumps(output,ensure_ascii=False))
         if args.command != 'stop' and op.get('receipt') and not op.get('replay'):
             # Preserve native next/recovery instructions; no hidden retries.
             print(json.dumps(op['receipt'],ensure_ascii=False))
@@ -739,6 +966,11 @@ def main(argv=None):
     except LimitReached as error:
         print('Delegation deferred: '+str(error),file=sys.stderr);return 3
     except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired) as error:
+        if p.response_errors:
+            code=str(error)
+            if not isinstance(error,ValueError) or not re.fullmatch(r'usage_response_[a-z0-9_]{1,100}',code):
+                code='usage_response_readiness_failed'
+            print('Delegation stopped: '+code,file=sys.stderr);return 2
         if p.forward_errors:
             allowed = {'usage_forward_'+s for s in ('invalid_options','invalid_plan','new_operation_required',
                 'unsupported_combination','config_changed','scope_mismatch','registration_missing',

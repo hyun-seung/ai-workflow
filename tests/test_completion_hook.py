@@ -1,6 +1,7 @@
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -52,6 +53,35 @@ class WorkerResponseHookTests(unittest.TestCase):
         plan=dict(self.f.operation['plan'],action='start',worktree='current')
         self.f.operation['plan']=hook.prepare_forward_collection(ledger,'sample-request','example',plan,str(self.config_path))
         self.ledger['operations']['example']=self.f.operation;self.write_ledger()
+
+    def automatic_mode(self):
+        """Shared fictional registration and finite native CLI for selected tests."""
+        self.opt_forward()
+        self.f.operation['plan']['usage_response']=dict(version=1,accounting_source='token_usage_record',
+            root_actor_id='sample-coordinator')
+        self.f.operation.update(returncode=0,receipt=dict(ok=True,result=dict(
+            taskId='task_example',dispatchId='ctx_example',runId='run_example')))
+        self.ledger['requests']['sample-request']=dict(max_active_workers=1,max_dispatches_per_request=6)
+        self.write_ledger()
+        snapshot=json.loads(self.f.snapshot.read_text())
+        snapshot['result']['dispatch'].update(hostScope=dict(kind='local'),runId='run_example',status='completed')
+        snapshot['result']['worker'].update(state='succeeded')
+        snapshot['result']['observation']=dict(exactWorker=True,status='exited')
+        self.native_raw=(json.dumps(snapshot,indent=3)+'\n').encode()
+        self.native_reply=self.f.private/'native-reply.json';self.native_reply.write_bytes(self.native_raw)
+        self.native_calls=self.f.private/'native-calls.jsonl'
+        self.native=self.f.private/'native-mock'
+        self.native.write_text('#!'+sys.executable+'\nimport json,sys\nfrom pathlib import Path\n'+
+            'with Path('+repr(str(self.native_calls))+').open("a") as stream: stream.write(json.dumps(sys.argv[1:])+"\\n")\n'+
+            'if sys.argv[1:3]==["orchestration","worker-show"]: sys.stdout.buffer.write(Path('+repr(str(self.native_reply))+').read_bytes())\n'+
+            'elif sys.argv[1:3]==["orchestration","worker-start"]: print('+repr(json.dumps(self.f.operation['receipt']))+')\n'+
+            'else: sys.exit(3)\n')
+        self.native.chmod(0o700)
+        return self.native
+
+    def acquire(self):
+        ledger=guard.Ledger(self.f.private,self.f.project,'coordinator_example')
+        return guard.acquire_response(ledger,'example',self.native)
 
     def test_first_durable_pin_and_programmatic_replay(self):
         original=hook.bounded_save;seen=[];before=self.rows()
@@ -158,6 +188,163 @@ class WorkerResponseHookTests(unittest.TestCase):
         self.f.snapshot.write_bytes(raw);self.f.snapshot.chmod(0o600)
         with self.assertRaises(ValueError):self.run_collect(worker_snapshot=None) # Equal bytes, replaced inode.
         self.assertEqual(before,self.rows())
+
+
+class AutomaticResponseTests(unittest.TestCase):
+    def setUp(self):
+        self.h=WorkerResponseHookTests();self.h.setUp();self.addCleanup(self.h.doCleanups)
+        self.h.automatic_mode()
+
+    def collect(self):return hook.collect(self.h.config_now(),self.h.payload,attempts=1,delay=0)
+
+    def cli(self):
+        return subprocess.run([sys.executable,hook.__file__,'--config',str(self.h.config_path)],
+            input=json.dumps(self.h.payload),capture_output=True,text=True,timeout=15)
+
+    def test_partial_prefix_first_stop_is_saved_before_retry(self):
+        h=self.h;h.f.rows=h.f.rows[:3];h.f.save()
+        h.f.operation.update(state='launching',task_id=None,dispatch_id=None,run_id=None);h.write_ledger()
+        result=hook.collect(h.config_now(),h.payload,attempts=1,delay=0)
+        self.assertEqual(result['status'],'waiting')
+        paths=list(Path(h.config['directory']).glob('*.waiting.json'))
+        self.assertEqual(len(paths),1)
+        self.assertEqual(json.loads(paths[0].read_text())['binding']['event'],hook.event_input(h.payload))
+        self.assertFalse(h.usage())
+
+    def test_assignment_flush_before_native_binding_is_unresolved(self):
+        h=self.h;h.f.operation.update(state='launching',task_id=None,dispatch_id=None,run_id=None);h.write_ledger()
+        result=self.collect();self.assertEqual((result['status'],result['issue']),('waiting','waiting_native_binding'))
+        wait=hook.waiting_path(h.config,h.payload);raw=wait.read_bytes()
+        h.f.operation.update(state='bound',task_id='task_example',dispatch_id='ctx_example',run_id='run_example');h.write_ledger()
+        h.acquire();self.assertEqual(self.collect()['status'],'collected');self.assertEqual(wait.read_bytes(),raw)
+
+    def test_private_selected_option_error(self):
+        result=subprocess.run([sys.executable,str(Path(guard.__file__)), 'start',
+            '--usage-accounting-source','private invalid choice'],capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,2)
+        self.assertEqual(result.stderr,'Delegation stopped: usage_response_invalid_arguments\n')
+
+    def test_saved_prefix_restart_flush_original_then_actual_followup(self):
+        import completion_recovery as recovery
+        h=self.h;full=copy.deepcopy(h.f.rows);h.f.rows=full[:3];h.f.save()
+        h.f.operation.update(state='launching',task_id=None,dispatch_id=None,run_id=None);h.write_ledger()
+        self.assertEqual(self.cli().stdout,'{"systemMessage": "Usage collection pending: source turn is unregistered or not closed."}\n')
+        wait=hook.waiting_path(h.config,h.payload);raw=wait.read_bytes();inode=wait.stat().st_ino
+        for _ in range(2):self.assertEqual(self.collect()['status'],'waiting')
+        status=recovery.inspect(h.config_now(),'sample-request')
+        self.assertEqual(status['counts']['waiting'],1);self.assertEqual(status['coverage_summary']['verified_worker_receipts'],0)
+        h.f.operation.update(state='bound',task_id='task_example',dispatch_id='ctx_example',run_id='run_example');h.write_ledger()
+        h.acquire();h.f.rows=full[:7]
+        with h.f.source.open('a') as stream:stream.write(''.join(json.dumps(row)+'\n' for row in full[3:7]))
+        result=subprocess.run([sys.executable,recovery.__file__,'--config',str(h.config_path),'retry',
+            '--operation-id','example','--receipt-key',wait.name.removesuffix('.waiting.json')],capture_output=True,text=True,timeout=15)
+        self.assertEqual(result.returncode,0,(result.stdout,result.stderr));self.assertEqual(len(h.usage()),1)
+        self.assertEqual((wait.read_bytes(),wait.stat().st_ino),(raw,inode))
+        h.f.rows=full
+        with h.f.source.open('a') as stream:stream.write(''.join(json.dumps(row)+'\n' for row in full[7:]))
+        h.payload['turn_id']='turn_two'
+        self.assertEqual(self.cli().stdout,'{}\n')
+        self.assertEqual([e['detail']['usage']['version'] for e in h.usage()],[5,6])
+        self.assertEqual([e['detail']['usage']['measurements']['total_tokens'] for e in h.usage()],[120,60])
+        before=h.rows();self.assertEqual(self.cli().stdout,'{}\n');self.assertEqual(before,h.rows())
+        status=recovery.inspect(h.config_now(),'sample-request')
+        self.assertEqual(status['counts']['collected'],1);self.assertEqual(status['coverage_summary']['verified_worker_receipts'],2)
+        self.assertEqual(status['coverage_summary']['recorded_coordinator_turns'],0)
+
+    def test_acquired_original_followup_and_selected_explicit_pin_refusal(self):
+        h=self.h;acquired=h.acquire()
+        self.assertEqual(Path(acquired['path']).read_bytes(),h.native_raw)
+        before=h.rows()
+        with self.assertRaisesRegex(ValueError,'worker_snapshot_changed'):
+            h.run_collect() # Manual path cannot replace the acquired snapshot.
+        self.assertEqual(before,h.rows());self.assertEqual(self.collect()['status'],'collected')
+        h.payload['turn_id']='turn_two';self.assertEqual(self.collect()['status'],'collected')
+        self.assertEqual(len(h.usage()),2)
+
+    def test_closed_unmatched_conflict_and_mixed_candidates_preserve_wait(self):
+        h=self.h;full=copy.deepcopy(h.f.rows);h.f.rows=full[:3];h.f.save();self.collect()
+        wait=hook.waiting_path(h.config,h.payload);raw=wait.read_bytes();before=h.rows()
+        h.f.rows.append(boundary('task_complete'));h.f.save()
+        with self.assertRaisesRegex(ValueError,'closed_unmatched'):self.collect()
+        h.f.rows=full;h.f.rows[3]=assigned(task='task_other',dispatch='ctx_other');h.f.save()
+        with self.assertRaises(ValueError):self.collect()
+        h.f.rows=full[:3];h.f.save()
+        other=copy.deepcopy(h.f.operation);other['plan'].pop('usage_response');other.update(state='unknown',task_id=None,dispatch_id=None,run_id=None)
+        h.ledger['operations']['other']=other;h.write_ledger()
+        with self.assertRaisesRegex(ValueError,'ambiguous_hook_operation'):self.collect()
+        self.assertEqual(wait.read_bytes(),raw);self.assertEqual(before,h.rows());self.assertFalse(h.usage())
+
+    def test_positive_source_and_ignored_exclusions_make_no_capsule(self):
+        h=self.h
+        h.f.rows[0]['payload']['id']='other-session';h.f.save()
+        self.assertEqual(self.collect()['status'],'ignored')
+        h.f.rows[0]['payload']['id']='session_example';h.f.rows[0]['payload']['cwd']=str(h.f.root);h.f.save()
+        self.assertEqual(self.collect()['status'],'ignored')
+        h.f.rows[0]['payload']['cwd']=str(h.f.project);h.f.rows[3]=assigned(task='task_other',dispatch='ctx_other');h.f.save()
+        self.assertEqual(self.collect()['status'],'ignored')
+        h.config['ignored_session_ids']=['session_example'];h.write(h.config_path,h.config)
+        h.f.source.unlink();self.assertEqual(self.collect()['reason'],'explicit_session_exclusion')
+        self.assertFalse(list(Path(h.config['directory']).glob('*.waiting.json')));self.assertFalse(h.usage())
+
+    def test_root_exclusion_requires_real_provider_session_evidence(self):
+        from test_native_turn_record import NativeTurnTests
+        from trace_usage import import_usage
+        h=self.h;n=NativeTurnTests();n.setUp();self.addCleanup(n.doCleanups)
+        n.root=h.f.project;n.rows[0]['payload']['cwd']=str(n.root)
+        record=n.inspect();record_path=h.f.private/'coordinator.json';h.write(record_path,record)
+        import_usage(h.store,record_path)
+        before=h.rows();h.f.rows=h.f.rows[:3];h.f.save()
+        self.assertEqual(self.collect()['reason'],'positively_excluded_source')
+        self.assertEqual(before,h.rows());self.assertFalse(list(Path(h.config['directory']).glob('*.waiting.json')))
+        # Orca session text alone is not a provider-session registration.
+        h.payload['session_id']='coordinator_example';h.f.rows[0]['payload']['id']='coordinator_example';h.f.save()
+        self.assertEqual(self.collect()['status'],'waiting')
+
+    def test_saved_unknown_denied_and_unanchored_closed_followup_stay_blocked(self):
+        import completion_recovery as recovery
+        h=self.h;full=copy.deepcopy(h.f.rows);h.f.rows=full[:3];h.f.save();self.collect()
+        wait=hook.waiting_path(h.config,h.payload);raw=wait.read_bytes();before=h.rows()
+        for state in ('unknown','not_started'):
+            h.f.operation['state']=state;h.write_ledger()
+            with self.assertRaisesRegex(ValueError,'native_binding_unresolved'):self.collect()
+            self.assertEqual(wait.read_bytes(),raw);self.assertEqual(before,h.rows())
+        h.f.operation['state']='bound';h.write_ledger();h.acquire();h.f.rows=full;h.f.save()
+        h.payload['turn_id']='turn_two'
+        with self.assertRaisesRegex(ValueError,'closed_unmatched'):self.collect()
+        status=recovery.inspect(h.config_now(),'sample-request')
+        self.assertEqual(status['counts']['needs_attention'],1)
+        self.assertTrue(any(row['reason']=='usage_response_closed_unmatched' for row in status['receipts']))
+        self.assertFalse(list(Path(h.config['directory']).glob('*.receipt.json')));self.assertFalse(h.usage())
+
+    def test_full_combined_inventory_refuses_without_eviction_or_usage(self):
+        h=self.h;h.f.rows=h.f.rows[:3];h.f.save()
+        directory=Path(h.config['directory']);directory.mkdir(mode=0o700)
+        for n in range(1000):
+            path=directory/(format(n,'064x')+'.waiting.json');h.write(path,{})
+        before=h.rows()
+        with self.assertRaisesRegex(ValueError,'inventory_limit'):self.collect()
+        self.assertEqual(len(list(directory.iterdir())),1000);self.assertEqual(before,h.rows())
+
+    def test_fresh_selected_replay_tamper_refuses_without_database_repair(self):
+        import completion_recovery as recovery
+        h=self.h;acquired=h.acquire();self.collect();before=h.rows()
+        receipt_path,row=h.receipt();wait=hook.waiting_path(h.config,h.payload);wait_raw=wait.read_bytes()
+        for field in ('plan','config','selection','event'):
+            bad=json.loads(wait_raw)
+            if field=='plan':bad['binding']['plan_sha256']='0'*64
+            elif field=='config':bad['binding']['config_sha256']='0'*64
+            elif field=='selection':bad['binding']['selection']['root_actor_id']='other'
+            else:bad['binding']['event']['transcript_path']=str(h.f.root/'other.jsonl')
+            h.write(wait,bad)
+            with self.subTest(field=field),self.assertRaises(ValueError):self.collect()
+            self.assertEqual(recovery.inspect(h.config_now(),'sample-request')['counts']['needs_attention'],1)
+            self.assertEqual(before,h.rows())
+        wait.write_bytes(wait_raw)
+        with h.store.db:h.store.db.execute("DELETE FROM records WHERE kind='event' AND id=?",(row['event_id'],))
+        missing=h.rows()
+        with patch.object(hook,'append_usage',side_effect=AssertionError('repair forbidden')):
+            with self.assertRaisesRegex(ValueError,'usage_missing_from_database'):self.collect()
+        self.assertEqual(missing,h.rows())
 
 
 class CompletionHookTests(unittest.TestCase):

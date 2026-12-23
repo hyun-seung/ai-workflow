@@ -192,7 +192,7 @@ snapshot 입력은 프로젝트·공통 저장소·Git 밖의 기존 현재 소�
 읽기 중 identity/내용 변경은 거부하며 입력을 생성·수선하지 않는다. 이는 일반 readonly native source의
 0644/부모0755 호환성과 별개이며 실제 경로를 chmod하지 않는다.
 
-프로그램 방식 hook만 `collect(config, payload, attempts=5, delay=0.5, *, accounting_source=None,
+수동 프로그램 hook은 `collect(config, payload, attempts=5, delay=0.5, *, accounting_source=None,
 worker_snapshot=None)`와 동일한 `_collect` keyword를 지원한다. 실제 받은 genuine Stop, 현재 등록 actor/root,
 선택 operation과 snapshot을 검증한 뒤 **첫 durable receipt-v2**에 family와 전체 immutable pin을 저장한다.
 pending-before-measurement, snapshot intent, collected 모두 pin을 유지한다. 새 family 재호출은
@@ -202,7 +202,9 @@ collected replay와 recovery status도 snapshot·원본 prefix·등록/operation
 새 family의 후속 hook에는 기존 forward authorization과 genuine 원본 **v5 Stop anchor**도 필요하다.
 수동 v5/v6 측정은 Stop을 만들지 않으며 hook의 원본 영수증을 대체하지 않는다.
 
-설치된 native hook CLI/config는 이 두 입력을 제공하지 않으므로 새 family 자동 수집은 미지원이다.
+설치된 Stop의 새 operation 자동 선택·공식 원문 취득·대기/복구는
+[자동 응답 수집 절차](completion-hook.md#새-operation의-자동-응답-수집-v5v6)를 따른다.
+선택하지 않은 기존 operation과 이 수동 API의 계약은 유지한다.
 이 로컬 provenance와 digest는 인증된 native 증명이 아니다. 구조 복원은 새 source 검증과 다르며,
 실제 source 적격성·Stop 수신·worker 종료·DB 사본/실제 수입과 기존 행·정책 복원은 조율자가 별도 확인한다.
 전체 요청/앱 사용량이나 절감 효과를 보장하지 않는다.
