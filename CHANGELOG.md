@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.15.2 — explicit Intel CI runner; no tagged release
+
+- Pin Python/document fixture jobs to `macos-15-intel` after repeated ARM runner allocation failures. Keep the four test shards and existing validation commands; distinguish infrastructure cancellations from test failures and validate workflow changes on a new commit. Runner selection does not guarantee immediate capacity.
+
 ## 0.15.1 — pinned response closeout and diagnostic compatibility; no tagged release
 
 - Reuse pinned v5 original and v6 followup Stop evidence in [worker closeout](runtime/completion.md#명시적-단일-stage-closeout), including explicit release and historical replay. Bind standalone settlement to the verified assignment and default requested settings. Independent recheck and an actual two-Stop closeout passed; replay made no extra native calls and preserved DB rows. Keep v1/v4 selections separate and reject inconsistent evidence.

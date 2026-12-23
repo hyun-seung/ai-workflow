@@ -31,6 +31,14 @@ actionlint -shellcheck= -pyflakes= .github/workflows/*.yml
 README 배지는 각 workflow의 main 브랜치 상태를 보여 준다. Actions 전체 이력에는 과거
 실패가 남으므로 실제 판정은 대상 commit·event·실행 attempt와 각 job의 결과를 함께 확인한다.
 
+runner 배정 실패와 테스트 실패를 구분한다. `macos-15` ARM runner의 용량 부족으로
+검사가 시작되기 전에 반복 취소된 사례에 대응해 Python/문서는 `macos-15-intel`로 고정한다.
+Intel runner도 즉시 배정을 보장하지 않으므로 실제 job의 단계·오류를 확인한다. 배정 실패는
+취소된 job만 제한적으로 재실행하고, 테스트 실패는 해당 로그를 확인해 수정한다.
+workflow를 바꾼 뒤에는 새 commit으로 실행한다. 과거 실행의
+[재실행](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)은
+원래 commit·ref를 사용하므로 runner 변경을 검증할 수 없다.
+
 CI는 추가로 Git 추적 Markdown을 기존 `document_change.lint`에 전달한다. 로컬 링크의
 파일 존재·마지막 개행·행 끝 공백을 검사한다. 원격 URL·anchor/query·HTML·wiki 등은
 기존 [검사 범위](technical-documentation.md#자동-검사-범위)에 따라 건너뛰고 수를 출력한다.
@@ -41,7 +49,7 @@ private 설정이나 보고서를 업로드하지 않으며 Actions 권한은 co
 기존 테스트가 사용하는 임시 파일·합성 영수증과 fake CLI는 실제 앱 검증과 구분한다.
 CI의 Orca 실행 파일 발견은 임시 stub으로 고정한다. 이 파일은 실제 호출되면 실패하므로
 설치된 Orca에 의존하지 않으며, mock을 빠뜨린 native 호출도 성공으로 처리하지 않는다.
-현재 runner는 Python/문서 macOS 15·Python 3.14, Node Ubuntu 24.04·Node 22로 지정했으며
+현재 runner는 Python/문서 macOS 15 Intel·Python 3.14, Node Ubuntu 24.04·Node 22로 지정했으며
 다른 OS·버전의 지원을 뜻하지 않는다. 로컬과 runner 버전이 다르면 결과를 구분한다.
 
 Actions 설정은 공식 [checkout](https://github.com/actions/checkout/tree/v4),
