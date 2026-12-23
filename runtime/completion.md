@@ -6,8 +6,8 @@
 release_settled=False, *, closeout_input)`은 예약된 local Orca/Codex 작업 하나의
 settle → attach → checked complete → Entry report를 연결한다. 단일 helper 진입점은 내부
 검사/API와 아래 한도 내 native 호출을 수행한다. CLI는 기존 필수 인자에
-`--closeout-input /private/example/adopted-input.json`을 추가한다. 옵션 없는 API·성공
-CLI 출력·settle journal은 유지한다. 새 launch나 후속 stage 실행은 하지 않는다.
+`--closeout-input /private/example/adopted-input.json`을 추가한다. 기존 단독 API와 성공
+CLI 출력, v1/v4 settle journal은 유지한다. 새 launch나 후속 stage 실행은 하지 않는다.
 
 입력의 정확한 필드는 `version`(정수 1), `binding`(원래 Controller binding),
 `controller`, `entry`(canonical private 절대 경로), `stage_id`, `mode`, `source`
@@ -42,10 +42,20 @@ quota, 현재 source와 선택 Stop 전부를 확인한다. 기존 validator를 
 usage_forward 없는 original-only v1, report-only 재개와 historical replay도 포함한다.
 소유권 오류는 해당 호출의 native/control/checkpoint 변경 전에 거절한다.
 
-선택에는 original v1 anchor가 정확히 하나 필요하며 같은 operation/session/source의 닫힌
-v4 구간을 최대 15개 추가할 수 있다. measurement key 중복과 구간 겹침을 거절한다.
-각 saved receipt/metadata와 현재 SQLite event를 source-free 검증한다. 선택 밖의 정상
-구간은 허용한다. 원문 스캔·수집 재시도/import/usage 합산·수정은 하지 않는다.
+첫 키는 수집이 끝난 원본 Stop 하나다. 같은 operation/session/source의 닫힌 후속 턴을
+최대 15개 선택한다. 원본 v1에는 v4만, 원본 v5에는 v6만 허용한다. 측정 키 중복과 구간
+겹침을 거절하며 선택 밖의 정상 구간은 허용한다. 각 영수증·메타데이터와 현재 SQLite
+event를 확인한다. v1/v4의 마감 사전 검증에는 원문이 필요 없다.
+
+v5/v6는 [응답 수집](completion-hook.md#새-operation의-자동-응답-수집-v5v6) 때 저장한
+각 영수증 v2의 `worker_snapshot_evidence`를 그대로 사용한다. 단독 settle과 마감 모두
+원본 세션과 고정된 worker snapshot으로 배정을 재검증한 뒤 v5 메타데이터의 `binding`과
+대조한다. v6는 같은 v5 원본을 참조하며 별도 `binding`을 허용하지 않는다.
+historical replay에서도 두 파일을 다시 확인하므로 보존한다.
+명시 해제 직전에도 원본 Stop의 같은 증거를 검사한다. 자동 수집은 기존 native 기본 설정과
+동시성 1이 필요하며 shared-read와 결합할 수 없다. 대기 기록만으로 마감하거나 누락된 증거를
+재생성하지 않는다. 마감 중에는 수집 재시도·DB 수입·사용량 합산을 하지 않는다.
+
 native는 original metadata의 provider session/task/dispatch/Orca session과 등록 actor에서
 도출한다. official worker-show에서 local host/run/task/dispatch, 정확한
 `structured:<Orca session>` incarnation과 `worker.startOptions.launch.requested`의
@@ -53,6 +63,10 @@ codex 및 명시적 null model/effort를 확인한다. 기존 `dispatch.launch.r
 지원하되 두 위치가 있으면 모두 유효하고 일치해야 하며, 누락·비정상 값은 거절한다.
 effective 설정은 requested 설정의 근거로 사용하지 않는다.
 exact exit 뒤 official terminal과 adopted receipt terminal이 같아야 complete한다.
+
+합성 검사와 독립 재검토 뒤 실제 ordinary_required 검토 배정의 v5/v6를 함께 마감했다.
+같은 입력의 historical replay는 native 추가 호출 없이 제어 기록·사용량과 기존 DB 행을 유지했다.
+이 확인은 로컬 native-default 배정의 지원 경로이며 다른 조합이나 전체 작업 비용 절감을 입증하지 않는다.
 
 기존 settle 한도는 attempt당 show 최대 2회·명시 release 최대 1회다. release intent를 먼저
 저장하고 불명확한 응답을 다시 release하지 않는다. release 전 현재 닫힘 확인은 기존 primary
@@ -118,6 +132,11 @@ python3 scripts/settle_worker.py \
 ```
 
 저장된 배정·요청·Task/Dispatch/Run·조율자와 현재 세션을 대조한다. 이미 정확히 종료한 worker는 상태 조회 한 번으로 슬롯을 반환한다. 정착됐지만 살아 있는 worker는 닫힌 원본 구간을 다시 검증한 뒤 공식 해제를 최대 한 번 요청하고 새 상태 조회로 종료를 확인한다. 이 경로는 최대 상태 조회 두 번이며 대기·폴링·inbox 소비·에이전트 생성은 없다. 관리 장부 잠금을 보유하는 동안 실행하므로 같은 장부를 쓰는 생성·후속 명령과 차례로 호출한다. 별도 검증·프로필 검사·기능 수용·보관·정리는 기존 완료 단계에서 수행한다.
+
+v5/v6 단독 settle은 첫 조회·해제 후 조회·저장된 종료 증거 재검사에 모두 원본 배정의
+incarnation과 위의 requested 기본값을 적용한다. API에서 `expected_incarnation`을
+생략해도 검사하며 다른 값을 지정하면 조회 전에 거절한다. 해당 값이 없는 이전 v5/v6
+journal은 보정하거나 재사용하지 않는다. v1/v4의 선택적 검사 방식은 유지한다.
 
 명시적인 승인·질문 대기가 관측되면 해제를 요청하지 않는다. `agentWait` 필드 부재는 대기 여부 미확인으로 기록하며 “대기 없음”으로 바꾸지 않는다. 다른 조건이 충족된 정착 worker의 공식 해제 요청은 가능하지만, 사용자 유지·소유권·현재 실행 상태에 대한 Orca 자체 거부를 따른다. 거부나 미종료 응답에서는 슬롯을 반환하지 않는다.
 

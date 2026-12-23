@@ -21,6 +21,7 @@ from lifecycle_io import digest, exited, locked, now, orca, private_file, read_j
 from native_record import identifier
 from startup import executable_for
 from trace_store import Store
+from trace_usage import compatible_original
 
 
 @contextmanager
@@ -64,15 +65,40 @@ def identity(snapshot, operation, expected_incarnation=None):
     return dispatch, worker, observation
 
 
+def stop_metadata(config, row):
+    record = read_json(private_file(row['record_path'], config['project']))
+    if row['version'] == 2 and digest(record) != row['record_sha256']:
+        raise ValueError('hook_record_changed')
+    return record
+
+
 def verify_stop(config, key, operation_id, operation):
     row = recovery.receipt(config, key)
     recovery.bound(row, operation_id, operation)
     if row['status'] != 'collected': raise ValueError('settle_stop_not_collected')
+    if 'usage_response' in operation['plan'] and row['version'] != 2:
+        raise ValueError('worker_receipt_downgrade')
     store = Store(config['trace_db'], readonly=True)
     try:
         recovery.collected(config, key, row, operation, store)
     finally:
         store.close()
+    if row['version'] == 2:
+        # Recovery replays the usage and pin against the source. The metadata
+        # binding is outside that usage, and only the original carries it.
+        record = stop_metadata(config, row)
+        usage = record['dispatch_usage']
+        provenance = usage['assignment_provenance']
+        if usage['version'] == 6:
+            if 'binding' in record:
+                raise ValueError('closeout_native_mismatch')
+            anchor = hook.response_anchor(config, operation_id, operation, row['worker_snapshot_evidence'])
+            if anchor is None:
+                raise ValueError('usage_forward_anchor_missing')
+            record = anchor[1]
+        if (record.get('assignment_provenance') != provenance or
+                digest(record.get('binding')) != digest(provenance['assignment'])):
+            raise ValueError('closeout_native_mismatch')
     return row
 
 
@@ -113,14 +139,20 @@ def settle(config, operation_id, key, directory, cli, release_settled=False, *, 
         if operation_id not in catalog or not catalog[operation_id]['ready']:
             raise ValueError('settle_operation_not_bound')
         operation = data['operations'][operation_id]
+        attempt = dict(started_at=now(), phases=[])
+        with phase(attempt, 'verify_saved_stop'):
+            stop = verify_stop(config, key, operation_id, operation)
+        if stop['version'] == 2:
+            assignment = stop['worker_snapshot_evidence']['assignment']
+            incarnation = 'structured:' + assignment['orca_session_id'].removeprefix('orca_session_id:')
+            if expected_incarnation is not None and expected_incarnation != incarnation:
+                raise ValueError('settle_native_incarnation_mismatch')
+            expected_incarnation = incarnation
         binding = dict(config=config, operation_id=operation_id, receipt_key=key,
                        operation=hook.operation_binding(operation))
         if expected_incarnation is not None:
             binding['expected_incarnation'] = expected_incarnation
         state = journal(path, binding)
-        attempt = dict(started_at=now(), phases=[])
-        with phase(attempt, 'verify_saved_stop'):
-            stop = verify_stop(config, key, operation_id, operation)
         if state['completed'] is not None:
             if expected_incarnation is not None:
                 after = any(p['name'] == 'confirm_exact_exit' for p in state['completed']['attempt']['phases'])
@@ -165,8 +197,14 @@ def settle(config, operation_id, key, directory, cli, release_settled=False, *, 
                         observation.get('exactWorker') is not True or observation.get('agentWait') is not None):
                     return finish('not_releasable')
                 with phase(attempt, 'verify_closed_source'):
-                    saved = read_json(stop['record_path'])
-                    hook.verify_saved_measurement(config, stop['binding']['event'], operation, saved)
+                    if stop['version'] == 2:
+                        # A follow-up also depends on its original Stop, which
+                        # may have changed during the native observation.
+                        if verify_stop(config, key, operation_id, operation) != stop:
+                            raise ValueError('hook_record_changed')
+                    else:
+                        saved = read_json(stop['record_path'])
+                        hook.verify_saved_measurement(config, stop['binding']['event'], operation, saved)
                 # Write-ahead intent: a timeout/crash/unknown reply is not permission
                 # to submit the mutation again, even after restarting this command.
                 state['release_intent'] = dict(requested_at=now())
@@ -307,19 +345,24 @@ def closeout(config, operation_id, key, directory, cli, release_settled=False, *
         rows = []; originals = []; records = []; measurements = set()
         for selected in inp['stop_keys']:
             row = verify_stop(config, selected, operation_id, op)
-            record = read_json(private_file(row['record_path'], config['project']))
-            usage = hook.saved_record(config, row['binding']['event'], operation_id, op, record)
+            record = stop_metadata(config, row)
+            usage = hook.saved_record(config, row['binding']['event'], operation_id, op, record,
+                                      worker_snapshot_evidence=row.get('worker_snapshot_evidence'))
             if usage['measurement_key'] in measurements: raise ValueError('closeout_duplicate_measurement')
             measurements.add(usage['measurement_key'])
-            if usage['version'] == 1: originals.append((row, record))
+            if usage['version'] in (1, 5): originals.append((row, record))
             records.append((record, usage))
             rows.append(dict(key=selected, receipt=digest(row), metadata=digest(record)))
         if len(originals) != 1 or originals[0][0] != recovery.receipt(config, key): raise ValueError('closeout_original_required')
         original = originals[0][1]; event = originals[0][0]['binding']['event']
         if original.get('provider') != 'codex' or original.get('environment') != 'orca': raise ValueError('closeout_original_required')
-        binding = original['binding']; handle = binding['orca_session_id'].removeprefix('orca_session_id:')
+        anchor = original['dispatch_usage']
+        binding = original['binding']
+        handle = binding['orca_session_id'].removeprefix('orca_session_id:')
         intervals = []
         for record, usage in records:
+            if usage['scope'] == 'worker_followup' and not compatible_original(anchor, usage):
+                raise ValueError('closeout_incompatible_followup')
             if (record['session']['id'] != event['session_id'] or record['project'] != config['project'] or
                     hook.saved_source_path(event, record) != hook.saved_source_path(event, original)):
                 raise ValueError('closeout_selected_source_mismatch')

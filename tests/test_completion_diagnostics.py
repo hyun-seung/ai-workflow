@@ -142,6 +142,25 @@ class CompletionDiagnosticsTests(unittest.TestCase):
         self.assertEqual((self.terminal()['phase'], self.terminal()['reason']), ('source', 'session_file_limit'))
         self.no_receipt()
 
+    def test_early_ledger_errors_keep_registration_phase_without_collection(self):
+        before = self.data()
+        ledger = Path(self.config['ledger'])
+        cases = (
+            ('[]', 'hook_ledger_scope_mismatch'),
+            (json.dumps(dict(version=1, coordinator='foreign', operations={}, requests={})),
+             'hook_ledger_scope_mismatch'),
+            ('{"private-marker":', 'malformed_json'),
+        )
+        for text, reason in cases:
+            with self.subTest(reason=reason, ledger=text):
+                ledger.write_text(text)
+                self.assertEqual(self.cli()['systemMessage'], 'Usage collection failed: ' + reason)
+                row = self.terminal()
+                self.assertEqual((row['phase'], row['category'], row['reason']),
+                                 ('registration', 'registration', reason))
+                self.no_receipt()
+                self.assertEqual(self.data(), before)
+
     def test_pending_is_final_invocation_but_not_verified_collection(self):
         self.rows.pop(); self.write_source()
         self.assertIn('pending', self.cli()['systemMessage'])

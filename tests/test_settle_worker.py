@@ -57,6 +57,7 @@ class SettleTests(unittest.TestCase):
         self.assertEqual(call.call_count, 1)
         self.assertEqual(result['status'], 'exited')
         self.assertFalse(result['task_acceptance_evaluated'])
+        self.assertNotIn('expected_incarnation', self.state()['binding'])
         self.assertEqual(self.ledger_state(), 'released')
         self.assertEqual(self.data(), before)
         self.assertEqual([p['name'] for p in result['attempt']['phases']], ['verify_saved_stop', 'observe_worker', 'record_exact_exit'])
@@ -205,12 +206,17 @@ class CloseoutTests(unittest.TestCase):
     data = SettleTests.data
     native = SettleTests.native
 
-    def setUp(self, technical_stage=None, ordinary_reviewer=False, forwarded=False, shared=False):
+    def setUp(self, technical_stage=None, ordinary_reviewer=False, forwarded=False, shared=False, response=None):
         import development_workflow as dw
         from development_entry import Entry
         from test_development_result import report_for
         from trace_store import load_bundle
-        fixtures.CompletionHookTests.setUp(self)
+        if response is None:
+            fixtures.CompletionHookTests.setUp(self)
+        else:
+            self.project, self.private, self.operation = response.f.project, response.f.private, response.f.operation
+            self.ledger, self.store = response.ledger, response.store
+            self.config, self.config_path, self.payload = response.config, response.config_path, response.payload
         self.operation['plan'].update(previous=None)
         self.key=digest(dict(session='session_example',turn='turn_one'))
         self.output=self.private/'settled'
@@ -218,7 +224,7 @@ class CloseoutTests(unittest.TestCase):
         patch.dict(os.environ,ORCA_AGENT_SESSION_ID='coordinator_example').start()
         if forwarded:fixtures.CompletionHookTests.opt_forward(self)
         self.dw = dw
-        # Original v1/no usage_forward, with a real registered backend owner.
+        # Register the role used by the reserved stage before collecting its Stop.
         actor = next(a for a in self.data()['actors'] if a['id'] == 'sample-worker')
         actor['role'] = 'backend'
         with self.store.db:
@@ -272,6 +278,8 @@ class CloseoutTests(unittest.TestCase):
             self.operation["plan"].update(access_mode="shared-read-v1", reads=[str(self.project/"app.py")],
                                           writes=[str(self.project/"output.py")] if shared=="mixed" else [])
             self.write_ledger()
+        if response is not None:
+            response.acquire()
         self.stop=self.run_hook()
         self.r = dict(id='adopted', binding=self.c.binding, stage_id=view['stage_id'], native=self.n, observer='coordinator_example',
             source_tool='orca.orchestration.worker-show', terminal='succeeded', result=dict(outcome='pass',self_test='pass',
@@ -730,6 +738,372 @@ class CloseoutTests(unittest.TestCase):
         with locked(self.output/'example.closeout.lock',self.project),patch.object(sw,'orca') as native:
             with self.assertRaisesRegex(ValueError,'already_running'):self.close()
         native.assert_not_called()
+
+
+class ResponseCloseoutTests(unittest.TestCase):
+    def setUp(self):
+        self.h = fixtures.WorkerResponseHookTests()
+        self.addCleanup(self.h.doCleanups)
+        self.h.setUp()
+        self.h.automatic_mode()
+        source = self.h.f
+        self.later = source.rows[7:]
+        source.rows = source.rows[:7]
+        source.save()
+        self.f = CloseoutTests()
+        self.addCleanup(self.f.doCleanups)
+        self.f.setUp(ordinary_reviewer=True, response=self.h)
+        self.assertEqual(self.f.stop['status'], 'collected')
+        self.assertEqual(self.h.usage()[0]['detail']['usage']['version'], 5)
+
+    def select_followup(self):
+        with self.h.f.source.open('a') as stream:
+            stream.writelines(json.dumps(row) + '\n' for row in self.later)
+        self.h.payload['turn_id'] = 'turn_two'
+        self.assertEqual(self.f.run_hook()['status'], 'collected')
+        self.assertCountEqual([e['detail']['usage']['version'] for e in self.h.usage()], [5, 6])
+        self.f.inp['stop_keys'].append(digest(dict(session='session_example', turn='turn_two')))
+
+    def state(self):
+        return self.h.rows(), {p: p.read_bytes() for p in self.f.private.rglob('*.json')}
+
+    def assert_refused(self, issue):
+        before = self.state()
+        with patch.object(sw, 'orca') as native:
+            with self.assertRaisesRegex(ValueError, issue):
+                self.f.close(True)
+        native.assert_not_called()
+        self.assertEqual(before, self.state())
+
+    def assert_standalone_cli_refused(self, issue, calls):
+        f, h = self.f, self.h
+        args = [sys.executable, sw.__file__, '--config', str(f.config_path), '--operation-id', 'example',
+                '--receipt-key', f.key, '--directory', str(f.output), '--orca-cli', str(h.native),
+                '--release-settled']
+        ledger = Path(f.config['ledger'])
+        before = ledger.read_bytes(), h.saved_state()
+        start = len(h.native_calls.read_text().splitlines())
+        child = subprocess.run(args, capture_output=True, text=True, timeout=15)
+        self.assertEqual((child.returncode, child.stderr), (2, ''), child.stdout)
+        self.assertEqual(json.loads(child.stdout), dict(status='error', issue=issue))
+        self.assertEqual([json.loads(x)[1] for x in h.native_calls.read_text().splitlines()[start:]], calls)
+        self.assertEqual((ledger.read_bytes(), h.saved_state()), before)
+
+    def test_v5_closeout_release_and_historical_replay(self):
+        f = self.f
+        before = self.h.saved_state()
+        release = dict(ok=True, result=dict(status='released'))
+        with patch.object(sw, 'orca', side_effect=[f.official_snap(True), release, f.official_snap()]) as native:
+            result = f.close(True)
+            completed = self.state()
+            replay = f.close(True)
+        self.assertEqual([call.args[2] for call in native.call_args_list],
+                         ['worker-show', 'worker-release', 'worker-show'])
+        self.assertEqual(result['status'], 'completed')
+        self.assertTrue(result['workflow_complete'])
+        self.assertEqual(replay['status'], 'historical')
+        self.assertFalse(replay['fresh_observation'])
+        self.assertEqual(self.h.saved_state(), before)
+        self.assertEqual(self.state(), completed)
+
+    def test_v5_v6_cli_one_call_replay_and_changed_source(self):
+        self.select_followup()
+        f, h = self.f, self.h
+        path = f.private / 'closeout-input.json'
+        f.save(path, f.inp)
+        args = [sys.executable, sw.__file__, '--config', str(f.config_path), '--operation-id', 'example',
+                '--receipt-key', f.key, '--directory', str(f.output), '--orca-cli', str(h.native),
+                '--closeout-input', str(path)]
+        before = h.saved_state()
+        for status in ('completed', 'historical'):
+            child = subprocess.run(args, capture_output=True, text=True, timeout=15)
+            self.assertEqual((child.returncode, child.stderr), (0, ''), child.stdout)
+            result = json.loads(child.stdout)
+            self.assertEqual(result['status'], status)
+            self.assertTrue(result['workflow_complete'])
+            self.assertEqual(result['collection'], dict(selected_count=2, scope='selected_saved_stops',
+                                                        full_usage_complete=False))
+            self.assertEqual(h.saved_state(), before)
+            if status == 'completed':
+                completed = self.state()
+            else:
+                self.assertEqual(self.state(), completed)
+        h.f.source.write_bytes(h.f.source.read_bytes().replace(b'Synthetic later work', b'Synthetic other work'))
+        child = subprocess.run(args, capture_output=True, text=True, timeout=15)
+        self.assertEqual((child.returncode, child.stderr), (2, ''))
+        self.assertEqual(json.loads(child.stdout), dict(status='error', issue='closeout_failed'))
+        self.assertEqual(self.state(), completed)
+        # One acquisition and one settlement observation. Replay never calls native.
+        calls = [json.loads(line)[1] for line in h.native_calls.read_text().splitlines()]
+        self.assertEqual(calls, ['worker-show', 'worker-show'])
+
+    def test_v6_is_not_an_original_and_selection_is_bounded(self):
+        self.select_followup()
+        original, followup = self.f.inp['stop_keys']
+        for keys in ([followup], [followup, original]):
+            self.f.key = followup
+            self.f.inp['stop_keys'] = keys
+            self.assert_refused('closeout_original_required')
+        self.f.key = original
+        for keys in ([original, followup, followup], [original] + [digest(i) for i in range(16)]):
+            self.f.inp['stop_keys'] = keys
+            self.assert_refused('closeout_invalid_stop_keys')
+        self.f.inp['stop_keys'] = [original, followup]
+        path, row = self.h.receipt()
+        row['operation_id'] = row['worker_snapshot_evidence']['operation_id'] = 'foreign'
+        self.h.write(path, row)
+        self.assert_refused('hook_operation_binding_changed')
+
+    def test_v6_missing_forged_and_downgraded_pin_or_waiting_only(self):
+        self.select_followup()
+        path, row = self.h.receipt()
+        bad = copy.deepcopy(row)
+        bad['worker_snapshot_evidence']['sha256'] = '0' * 64
+        self.h.write(path, bad)
+        self.assert_refused('worker_snapshot_custody_mismatch')
+        bad.pop('worker_snapshot_evidence')
+        self.h.write(path, bad)
+        self.assert_refused('invalid_worker_snapshot_pin')
+        bad.pop('accounting_source')
+        self.h.write(path, dict(bad, version=1))
+        self.assert_refused('worker_receipt_downgrade')
+        path.unlink()
+        self.assertTrue(sw.hook.waiting_path(self.f.config, self.h.payload).exists())
+        before = self.state()
+        with patch.object(sw, 'orca') as native, self.assertRaises(FileNotFoundError):
+            self.f.close(True)
+        native.assert_not_called()
+        self.assertEqual(before, self.state())
+
+    def test_v5_rehashed_foreign_assignment_cannot_rebind_handle(self):
+        path, row = self.h.receipt()
+        self.select_followup()
+        record = sw.read_json(row['record_path'])
+        record['binding']['orca_session_id'] = 'orca_session_id:foreign'
+        self.h.write(Path(row['record_path']), record)
+        self.h.write(path, dict(row, record_sha256=digest(record)))
+        self.assert_refused('closeout_native_mismatch')
+        before = self.state()
+        self.assert_standalone_cli_refused('closeout_native_mismatch', [])
+        with patch.object(sw, 'orca') as native:
+            for key in self.f.inp['stop_keys']:
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'closeout_native_mismatch'):
+                    sw.settle(self.f.config, 'example', key, self.f.output, 'unused', True)
+        native.assert_not_called()
+        self.assertEqual(before, self.state())
+
+    def test_v6_injected_original_binding_refused_before_native(self):
+        self.select_followup()
+        path, row = self.h.receipt()
+        record = sw.read_json(row['record_path'])
+        record['binding'] = dict(record['assignment_provenance']['assignment'], orca_session_id='foreign')
+        self.h.write(Path(row['record_path']), record)
+        self.h.write(path, dict(row, record_sha256=digest(record)))
+        self.assert_refused('closeout_native_mismatch')
+
+    def test_v6_standalone_checks_original_again_before_release(self):
+        f, h = self.f, self.h
+        path, row = h.receipt()
+        self.select_followup()
+        ledger = Path(f.config['ledger'])
+        before = ledger.read_bytes()
+
+        def change_original(*args):
+            record = sw.read_json(row['record_path'])
+            record['binding']['orca_session_id'] = 'orca_session_id:foreign'
+            h.write(Path(row['record_path']), record)
+            h.write(path, dict(row, record_sha256=digest(record)))
+            return f.official_snap(True)
+
+        with patch.object(sw, 'orca', side_effect=change_original) as native:
+            with self.assertRaisesRegex(ValueError, 'closeout_native_mismatch'):
+                sw.settle(f.config, 'example', f.inp['stop_keys'][1], f.output, 'unused', True)
+        self.assertEqual([c.args[2] for c in native.call_args_list], ['worker-show'])
+        self.assertIsNone(sw.read_json(f.output / 'example.settle.json')['release_intent'])
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_v5_standalone_cli_refuses_foreign_identity_and_model(self):
+        f, h = self.f, self.h
+        foreign, override = f.official_snap(True), f.official_snap(True)
+        foreign['result']['dispatch']['processIncarnation'] = 'structured:foreign'
+        override['result']['worker']['startOptions']['launch']['requested']['model'] = 'override'
+        for case, live in (('incarnation', foreign), ('model', override)):
+            with self.subTest(case=case):
+                f.output = f.private / case
+                h.write(h.native_reply, live)
+                self.assert_standalone_cli_refused('settle_native_incarnation_mismatch', ['worker-show'])
+                self.assertIsNone(sw.read_json(f.output / 'example.settle.json')['release_intent'])
+
+    def test_v5_standalone_caller_cannot_override_assignment_or_defaults(self):
+        f = self.f
+        args = f.config, 'example', f.key, f.output, 'unused', True
+        before = self.state()
+        with patch.object(sw, 'orca') as native:
+            with self.assertRaisesRegex(ValueError, 'settle_native_incarnation_mismatch'):
+                sw.settle(*args, expected_incarnation='structured:foreign')
+        native.assert_not_called()
+        self.assertEqual(before, self.state())
+        ledger = Path(f.config['ledger'])
+        original = ledger.read_bytes()
+        for field, value in (('processIncarnation', 'structured:foreign'), ('effort', 'high'), ('agent', 'other')):
+            live = f.official_snap(True)
+            if field == 'processIncarnation':
+                live['result']['dispatch'][field] = value
+            else:
+                live['result']['worker']['startOptions']['launch']['requested'][field] = value
+            with self.subTest(field=field), patch.object(sw, 'orca', return_value=live) as native:
+                with self.assertRaisesRegex(ValueError, 'settle_native_incarnation_mismatch'):
+                    sw.settle(*args)
+                self.assertEqual([c.args[2] for c in native.call_args_list], ['worker-show'])
+                self.assertIsNone(sw.read_json(f.output / 'example.settle.json')['release_intent'])
+                self.assertEqual(ledger.read_bytes(), original)
+
+    def test_v6_standalone_post_release_drift_keeps_intent_until_exact_exit(self):
+        self.select_followup()
+        f = self.f
+        args = f.config, 'example', f.inp['stop_keys'][1], f.output, 'unused', True
+        live, foreign = f.official_snap(True), f.official_snap()
+        foreign['result']['dispatch']['processIncarnation'] = 'structured:foreign'
+        ledger = Path(f.config['ledger'])
+        original = ledger.read_bytes()
+        release = dict(ok=True, result=dict(status='released'))
+        with patch.object(sw, 'orca', side_effect=[live, release, foreign, live, f.official_snap()]) as native:
+            with self.assertRaisesRegex(ValueError, 'settle_native_incarnation_mismatch'):
+                sw.settle(*args)
+            state = sw.read_json(f.output / 'example.settle.json')
+            self.assertIsNotNone(state['release_intent'])
+            self.assertIsNone(state['completed'])
+            self.assertEqual(sw.settle(*args)['status'], 'release_already_requested')
+            self.assertEqual(ledger.read_bytes(), original)
+            self.assertEqual(sw.settle(*args)['status'], 'exited')
+            self.assertTrue(sw.settle(*args)['replay'])
+            self.h.write(f.output / 'example.before.json', foreign)
+            with self.assertRaisesRegex(ValueError, 'settle_native_incarnation_mismatch'):
+                sw.settle(*args)
+        self.assertEqual([c.args[2] for c in native.call_args_list],
+                         ['worker-show', 'worker-release', 'worker-show', 'worker-show', 'worker-show'])
+        self.assertEqual(sw.read_json(ledger)['operations']['example']['state'], 'released')
+
+    def test_v5_standalone_saved_exit_requires_exact_custody(self):
+        f = self.f
+        args = f.config, 'example', f.key, f.output, 'unused', True
+        exit_show = f.official_snap()
+        release = dict(ok=True, result=dict(status='released'))
+        with patch.object(sw, 'orca', side_effect=[f.official_snap(True), release, exit_show]) as native:
+            self.assertEqual(sw.settle(*args)['status'], 'exited')
+            self.assertTrue(sw.settle(*args, expected_incarnation='structured:example')['replay'])
+            self.assertFalse(sw.settle(*args)['fresh_observation'])
+        self.assertEqual([c.args[2] for c in native.call_args_list], ['worker-show', 'worker-release', 'worker-show'])
+        journal = f.output / 'example.settle.json'
+        after = f.output / 'example.after.json'
+        state = sw.read_json(journal)
+        self.assertEqual(state['binding']['expected_incarnation'], 'structured:example')
+        foreign = copy.deepcopy(exit_show)
+        foreign['result']['dispatch']['processIncarnation'] = 'structured:foreign'
+        override = copy.deepcopy(exit_show)
+        override['result']['worker']['startOptions']['launch']['requested']['effort'] = 'high'
+        with patch.object(sw, 'orca') as native:
+            for snapshot in (foreign, override):
+                self.h.write(after, snapshot)
+                before = self.state()
+                with self.assertRaisesRegex(ValueError, 'settle_native_incarnation_mismatch'):
+                    sw.settle(*args)
+                self.assertEqual(self.state(), before)
+            self.assert_standalone_cli_refused('settle_native_incarnation_mismatch', [])
+            self.h.write(after, exit_show)
+            del state['binding']['expected_incarnation']
+            self.h.write(journal, state)
+            before = self.state()
+            with self.assertRaisesRegex(ValueError, 'settle_journal_binding_or_shape'):
+                sw.settle(*args)
+            self.assertEqual(self.state(), before)
+        native.assert_not_called()
+
+    def test_v6_owner_root_config_quota_and_usage_drift(self):
+        self.select_followup()
+        h = self.h
+        for actor_id, field, issue in (('sample-worker', 'provider', 'worker_response_owner_mismatch'),
+                                       ('sample-coordinator', 'role', 'usage_forward_owner_mismatch')):
+            actor = next(a for a in self.f.data()['actors'] if a['id'] == actor_id)
+            with h.store.db:
+                h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id=?",
+                                   (json.dumps(dict(actor, **{field: 'foreign'})), actor_id))
+            self.assert_refused(issue)
+            with h.store.db:
+                h.store.db.execute("UPDATE records SET body=? WHERE kind='actor' AND id=?", (json.dumps(actor), actor_id))
+        raw = h.config_path.read_bytes()
+        h.config_path.write_bytes(raw + b' ')
+        self.assert_refused('usage_forward_config_changed')
+        h.config_path.write_bytes(raw)
+        limits = h.ledger['requests']['sample-request']
+        limits['max_active_workers'] = 2
+        h.write_ledger()
+        self.assert_refused('usage_response_concurrency_one_required')
+        limits['max_active_workers'] = 1
+        h.write_ledger()
+        with h.store.db:
+            h.store.db.execute("DELETE FROM records WHERE kind='event' AND id=?", (h.receipt()[1]['event_id'],))
+        self.assert_refused('usage_missing_from_database')
+
+    def test_v5_mixed_family_and_overlapping_physical_usage_refused(self):
+        legacy = fixtures.CompletionHookTests()
+        self.addCleanup(legacy.doCleanups)
+        legacy.setUp()
+        legacy.payload['turn_id'] = 'other_turn'
+        legacy.rows[1]['payload']['turn_id'] = legacy.rows[-1]['payload']['turn_id'] = 'other_turn'
+        legacy.write_source()
+        row = legacy.run_hook()
+        event = next(e for e in legacy.data()['events'] if e['id'] == row['event_id'])
+        usage = event['detail']['usage']
+        self.assertEqual(usage['version'], 1)
+        # Simulate a conflicting restored DB row for this dispatch, then another
+        # dispatch claiming the same physical span in this provider session.
+        for dispatch, issue in (('ctx_example', 'Dispatch already'), ('ctx_other', 'Usage intervals overlap')):
+            usage.update(actor_id=dispatch, dispatch_id=dispatch)
+            with self.h.store.db:
+                self.h.store.db.execute("INSERT OR REPLACE INTO records(kind,id,request_id,body) VALUES('event',?,?,?)",
+                                        (event['id'], event['request_id'], json.dumps(event)))
+            self.assert_refused(issue)
+
+    def test_v5_does_not_enable_profile_or_batch(self):
+        self.f.inp['mode'] = 'batch'
+        self.assert_refused('closeout_unsupported_mode')
+        self.f.inp['mode'] = 'ordinary_required'
+        self.f.operation['plan']['model'] = 'foreign'
+        self.f.write_ledger()
+        self.assert_refused('closeout_unsupported_plan')
+
+    def test_v5_snapshot_drift_after_show_blocks_release_intent(self):
+        f = self.f
+        snapshot_path = Path(self.h.receipt()[1]['worker_snapshot_evidence']['path'])
+        def change_snapshot(*args):
+            snapshot_path.write_bytes(snapshot_path.read_bytes() + b' ')
+            return f.official_snap(True)
+        with patch.object(sw, 'orca', side_effect=change_snapshot) as native:
+            with self.assertRaisesRegex(ValueError, 'usage_response_acquisition_changed'):
+                sw.settle(f.config, 'example', f.key, f.output, 'unused', True)
+        self.assertEqual([c.args[2] for c in native.call_args_list], ['worker-show'])
+        self.assertIsNone(sw.read_json(f.output / 'example.settle.json')['release_intent'])
+        self.assertEqual(sw.read_json(f.config['ledger'])['operations']['example']['state'], 'bound')
+
+    def test_v6_unknown_release_keeps_pending_until_exact_exit(self):
+        self.select_followup()
+        f = self.f
+        live = f.official_snap(True)
+        before = self.h.saved_state()
+        with patch.object(sw, 'orca', side_effect=[live, subprocess.TimeoutExpired('synthetic', 1),
+                                                   live, f.official_snap()]) as native:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                f.close(True)
+            pending = f.close(True)
+            self.assertEqual((pending['status'], pending['settlement_status']), ('pending', 'release_already_requested'))
+            self.assertFalse(pending['workflow_complete'])
+            self.assertNotIn(f.r['id'], f.c._read()['receipts'])
+            self.assertEqual(f.close(True)['status'], 'completed')
+            self.assertEqual(f.close(True)['status'], 'historical')
+        self.assertEqual([call.args[2] for call in native.call_args_list],
+                         ['worker-show', 'worker-release', 'worker-show', 'worker-show'])
+        self.assertEqual(self.h.saved_state(), before)
 
 
 if __name__ == '__main__': unittest.main()

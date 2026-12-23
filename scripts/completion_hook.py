@@ -294,12 +294,17 @@ def save_waiting(config,event,oid,op):
     return row
 
 
-def automatic_choice(config,event,saved):
+def automatic_choice(config,event,saved,observation=None):
     """Choose registered authority before parsing the selected counter family."""
-    data=read_json(config['ledger']); bounded_json(data)
-    if (not isinstance(data,dict) or type(data.get('version')) is not int or data['version']!=1 or data.get('coordinator')!=config['coordinator'] or
-            not isinstance(data.get('operations'),dict) or not isinstance(data.get('requests'),dict)):
-        raise ValueError('hook_ledger_scope_mismatch')
+    try:
+        data=read_json(config['ledger']); bounded_json(data)
+        if (not isinstance(data,dict) or type(data.get('version')) is not int or data['version']!=1 or data.get('coordinator')!=config['coordinator'] or
+                not isinstance(data.get('operations'),dict) or not isinstance(data.get('requests'),dict)):
+            raise ValueError('hook_ledger_scope_mismatch')
+    except (OSError,ValueError,RecursionError):
+        # Automatic selection reads registration before the legacy source phase.
+        observe(observation,'phase','registration')
+        raise
     operations=data['operations']
     selected=[(oid,op) for oid,op in operations.items() if isinstance(op,dict) and 'usage_response' in op.get('plan',{})]
     if not selected and saved is None: return None
@@ -394,7 +399,7 @@ def registered_root_session(config,event,selected):
 
 def automatic_response(config,event,attempts,delay,observation,filename=None):
     saved=read_waiting(config,event)
-    choice=automatic_choice(config,event,saved)
+    choice=automatic_choice(config,event,saved,observation)
     if choice is None: return None
     if choice.get('excluded'): return dict(status='ignored',reason='positively_excluded_source')
     oid,op=choice['operation_id'],choice['operation']
@@ -402,7 +407,7 @@ def automatic_response(config,event,attempts,delay,observation,filename=None):
     issue='waiting_source'
     for attempt in range(attempts):
         saved=read_waiting(config,event,oid,op)
-        choice=automatic_choice(config,event,saved)
+        choice=automatic_choice(config,event,saved,observation)
         current=selected_operation(config,oid,op)
         if current.get('state') not in {'launching','bound','released'}:
             raise ValueError('usage_response_native_binding_unresolved')
@@ -816,6 +821,7 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None, *, accoun
         if event['session_id'] in ignored_sessions(config): return dict(status='ignored',reason='explicit_session_exclusion')
         # Explicit APIs keep their manual contract; selected operations require
         # the same acquired custody as installed automatic delivery.
+        observe(observation, 'phase', 'source')
         automatic=automatic_response(config,event,attempts,delay,observation,worker_snapshot)
         if automatic is not None: return automatic
         return collect_response(config,payload,attempts,delay,worker_snapshot,observation)
@@ -825,6 +831,7 @@ def _collect(config, payload, attempts=5, delay=0.5, observation=None, *, accoun
         return dict(status='ignored', reason='different_project')
     if event['session_id'] in ignored_sessions(config):
         return dict(status='ignored', reason='explicit_session_exclusion')
+    observe(observation, 'phase', 'source')
     automatic=automatic_response(config,event,attempts,delay,observation)
     if automatic is not None: return automatic
     project = Path(config['project'])

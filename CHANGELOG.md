@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.15.1 — pinned response closeout and diagnostic compatibility; no tagged release
+
+- Reuse pinned v5 original and v6 followup Stop evidence in [worker closeout](runtime/completion.md#명시적-단일-stage-closeout), including explicit release and historical replay. Bind standalone settlement to the verified assignment and default requested settings. Independent recheck and an actual two-Stop closeout passed; replay made no extra native calls and preserved DB rows. Keep v1/v4 selections separate and reject inconsistent evidence.
+- Classify early registration failures during automatic source selection without changing collection decisions or the diagnostic record schema. Cover malformed and foreign ledger inputs, private fixed errors and refusal without collection.
+
 ## 0.15.0 — automatic worker response collection; no tagged release
 
 - Connect explicit new local/current/native-default Codex operations to the installed Stop path for response-record v5/v6 accounting. Freeze operation/config/root selection, acquire bounded official raw worker snapshots and retain received Stops through partial source flush and restart. Independent code review and a scoped real original/followup collection, exact DB replay and prior-row preservation passed; native exit, slot release and original config/policy preservation were checked separately. Keep legacy/manual APIs and failures. See the [automatic operation recipe](runtime/completion-hook.md#새-operation의-자동-응답-수집-v5v6); this does not establish app-wide coverage or token savings.
