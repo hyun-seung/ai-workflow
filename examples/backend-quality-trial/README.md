@@ -31,6 +31,62 @@ raise SystemExit(not result.wasSuccessful())
 PY
 ```
 
+## Java 읽기 예시
+
+가상의 신청 처리에서 권한 거절이 중복 확인보다 우선한다. 중복 신청은 그대로 돌려주고,
+신규 신청은 정원에 따라 상태를 정한 뒤 한 번 저장한다. 첫 구현에서 이 순서가 보이는지
+[조건문 기준](../../runtime/backend-quality.md#조건문-및-조기-반환)과 대조한다.
+
+정리 전에는 신규 처리 전체가 두 단계 안에 들어간다.
+
+```java
+Status register() {
+    if (!canRegister()) {
+        throw new SecurityException();
+    } else {
+        if (alreadyRegistered()) {
+            return Status.DUPLICATE;
+        } else {
+            Status status;
+            if (hasVacancy()) {
+                status = Status.CONFIRMED;
+            } else {
+                status = Status.WAITLISTED;
+            }
+            save(status);
+            return status;
+        }
+    }
+}
+```
+
+정리 후에는 거절과 중복을 먼저 끝낸다. 두 상태 모두 저장해야 하므로 마지막 `else`는 유지한다.
+
+```java
+Status register() {
+    if (!canRegister()) {
+        throw new SecurityException();
+    }
+    if (alreadyRegistered()) {
+        return Status.DUPLICATE;
+    }
+
+    Status status;
+    if (hasVacancy()) {
+        status = Status.CONFIRMED;
+    } else {
+        status = Status.WAITLISTED;
+    }
+    save(status);
+    return status;
+}
+```
+
+권한이 없고 중복인 경우 중복 여부를 조회하지 않는지, 중복이면 정원 조회와 저장을 모두
+건너뛰는지, 신규 두 경로에서 저장값과 반환값이 일치하는지 확인한다. 응답 JSON 필드명만
+바뀔 때 이 메서드까지 바뀐다면 전송 형식과 업무 판단의 경계를 다시 본다. 이 예시는
+분기와 책임을 비교하는 용도이며 실제 정원 경쟁이나 DB 원자성은 별도 검증이 필요하다.
+
 ## 준비와 실행
 
 1. cases의 필요한 과제를 고르고 원래 요청·프로젝트 규칙·기준 snapshot·검증 명령을 고정한다.

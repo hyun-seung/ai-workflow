@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use [previous corrections](runtime/backend-quality.md#실제-수정-사례로-읽기-기준-정하기) to check the first backend implementation and the final diff. Clarify state changes, mapping, logging and guard clauses with a [Java example](examples/backend-quality-trial/README.md#java-읽기-예시) that keeps a useful `else`.
+- Clarify [project setup](projects/README.md) for linked source trees and optional private role preferences. A checkout includes neither personal records nor a scheduled collector.
+
 ## 0.15.2 — explicit Intel CI runner; no tagged release
 
 - Pin Python/document fixture jobs to `macos-15-intel` after repeated ARM runner allocation failures. Keep the four test shards and existing validation commands; distinguish infrastructure cancellations from test failures and validate workflow changes on a new commit. Runner selection does not guarantee immediate capacity.
