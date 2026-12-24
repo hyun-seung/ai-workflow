@@ -192,7 +192,9 @@ def main(argv=None):
         command.add_argument("--project", required=True, type=Path)
         command.add_argument("--local-config", type=Path)
         command.add_argument("--role", required=name == "run")
-        if name == "run":
+        if name == "check":
+            command.add_argument("--summary", action="store_true", help="Show only status, adapter and checked role names")
+        else:
             command.add_argument("--task", required=True, help="Task text, or '-' to read from stdin")
             command.add_argument("--dry-run", action="store_true")
             command.add_argument("--task-id", help="Non-sensitive ID shared across attempts; otherwise generated")
@@ -216,7 +218,10 @@ def main(argv=None):
             return 0 if result["scan_complete"] else 2
         config = load_config(TEMPLATE_ROOT, args.project, args.local_config)
         if args.command == "check":
-            print(json.dumps(describe(config, args.role), ensure_ascii=False, indent=2))
+            report = describe(config, args.role)
+            if args.summary:
+                report = {"status": "ok", "adapter": report["adapter"], "roles": list(report["roles"])}
+            print(json.dumps(report, ensure_ascii=False, indent=None if args.summary else 2))
             return 0
         task = sys.stdin.read() if args.task == "-" else args.task
         command, prompt, paths, prompt_stats = prepare_run(config, args.project, args.role, task, args.context_file)

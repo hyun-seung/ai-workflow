@@ -111,11 +111,29 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(workflow.ConfigError):
             workflow.load_config(self.template, self.project)
 
+    def test_check_summary_preserves_effective_role_selection_and_validation(self):
+        def check(*args):
+            output = io.StringIO()
+            with patch.object(workflow, "TEMPLATE_ROOT", self.template), contextlib.redirect_stdout(output):
+                self.assertEqual(workflow.main(["check", "--project", str(self.project), *args]), 0)
+            return json.loads(output.getvalue())
+
+        full = check()
+        self.assertEqual(full["roles"]["coordinator"]["model"], "gpt-6.1-sol")
+        self.assertEqual(check("--summary"), {
+            "status": "ok", "adapter": full["adapter"], "roles": list(full["roles"]),
+        })
+        self.assertEqual(check("--summary", "--role", "coordinator")["roles"], ["coordinator"])
+        self.write(self.project / ".ai-workflow.json", {"version": 1, "unknown": True})
+        with patch.object(workflow, "TEMPLATE_ROOT", self.template), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(workflow.main(["check", "--project", str(self.project), "--summary"]), 2)
+
     def test_invalid_request_does_not_launch_model(self):
         for arguments in (
             ["run", "--role", "unknown", "--task", "task"],
             ["run", "--role", "coordinator", "--task", "  "],
             ["check", "--role", "unknown"],
+            ["check", "--role", "unknown", "--summary"],
         ):
             with self.subTest(arguments=arguments), patch.object(workflow, "TEMPLATE_ROOT", self.template), \
                  patch.object(workflow, "execute_run") as run, contextlib.redirect_stderr(io.StringIO()):

@@ -77,16 +77,20 @@ def inventory(folder):
     if not folder.is_dir() or folder.is_symlink():
         raise ValueError(f"Missing managed skill: {folder}")
     result = {}
+    text = ""
     for path in sorted(folder.rglob("*")):
         if path.is_symlink() or (not path.is_dir() and not path.is_file()):
             raise ValueError("Unsupported entry in skill library")
         if path.is_file():
-            result[path.relative_to(folder).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-    text = (folder / "SKILL.md").read_text(encoding="utf-8")
-    if not text.startswith("---\n") or not re.search(r"^name:\s*\S", text, re.M) or not re.search(r"^description:\s*\S", text, re.M):
-        raise ValueError("Invalid skill frontmatter")
+            name = path.relative_to(folder).as_posix()
+            data = path.read_bytes()
+            result[name] = hashlib.sha256(data).hexdigest()
+            if name == "SKILL.md":
+                text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     if not result:
         raise ValueError("Empty skill library")
+    if not text.startswith("---\n") or not re.search(r"^name:\s*\S", text, re.M) or not re.search(r"^description:\s*\S", text, re.M):
+        raise ValueError("Invalid skill frontmatter")
     return result
 
 

@@ -5,8 +5,8 @@
 
 ## 품질 스킬 선택과 실제 적용
 
-구현·리팩터링·검토의 책임·중복·추상화 수준을 다룰 때 공통 저장소의
-`scripts/skill_catalog.py select --role backend --tag code-quality`로 `clean-code`를 선택한다.
+구현·리팩터링·검토의 책임·중복·추상화 수준을 다룰 때 [역할별 선택](../skills/README.md)에
+`--tag code-quality`를 포함해 `clean-code`를 선택한다. 구현 역할은 `backend`다.
 검증자는 role을 `verifier`로 바꾸고, 설계자는 `architect`를 쓴다. 의존 방향·책임 경계의
 설계 판단이 필요할 때만 `--tag architecture`로 `architecture-patterns`를 추가한다.
 선택은 새 모델·에이전트를 실행하지 않는다. 실제 entrypoint·고정 버전·상태·무결성을 확인한다.

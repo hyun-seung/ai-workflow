@@ -69,6 +69,33 @@ class SkillCatalogTests(unittest.TestCase):
         self.assertEqual(self.call("status", "--id", "sample", "--state", "disabled", "--reason", "incompatible")[0], 0)
         self.assertEqual(json.loads(self.call("select", "--role", "frontend", "--tag", "web")[1])["skills"], [])
 
+    def test_combined_tags_verify_union_once_and_refuse_modified_candidate(self):
+        for name, tags in (("shared", ["common"]), ("extra", ["expo"]), ("both", ["web", "expo"])):
+            self.state["skills"][name] = self.make_entry(dict(self.spec, id=name, tags=tags))
+        self.write("local/role-skills/registry.json", self.state)
+        args = ("select", "--role", "frontend", "--tag", "web", "--tag", "expo")
+        with patch.object(skills, "verify_entry", wraps=skills.verify_entry) as verify:
+            code, output = self.call(*args)
+        self.assertEqual(code, 0)
+        self.assertCountEqual([row["id"] for row in json.loads(output)["skills"]], self.state["skills"])
+        self.assertEqual(verify.call_count, 4)
+        path = self.root / self.state["skills"]["extra"]["location"] / "SKILL.md"
+        path.write_bytes(path.read_bytes() + b"\nmodified")
+        self.assertEqual(self.call(*args), (2, ""))
+
+    def test_inventory_validates_frontmatter_from_hashed_bytes(self):
+        folder = self.root / self.entry["location"]
+        path = folder / "SKILL.md"
+        data = path.read_bytes().replace(b"\n", b"\r\n")
+        path.write_bytes(data)
+        with patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
+            inventory = skills.inventory(folder)
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual(inventory["SKILL.md"], hashlib.sha256(data).hexdigest())
+        path.write_bytes(data.replace(b"description:", b"other:"))
+        with self.assertRaisesRegex(ValueError, "frontmatter"):
+            skills.inventory(folder)
+
     def test_readonly_selection_does_not_create_or_write_files(self):
         before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         with patch.object(Path, "mkdir", side_effect=AssertionError("read-only must not mkdir")):

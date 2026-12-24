@@ -17,7 +17,9 @@ python3 scripts/skill_catalog.py select --role frontend --tag web --tag react-we
 
 설치는 고정 커밋과 라이선스를 보존하고 전체 파일 SHA-256을 기록한다. `check`는 설치·무결성 검사이며 실행 품질 인증이 아니다. 설치 helper·네트워크 권한이 없으면 원인을 보고하고 해당 스킬 사용을 미확인으로 남긴다. macOS Python의 CA 경로 문제는 유효한 시스템 CA 번들을 `SSL_CERT_FILE`로 명시할 수 있으며 TLS 검증을 끄지 않는다.
 
-출력된 절대 경로를 실제로 읽는다. `common`은 모든 스킬에 대한 명령이 아니라 해당 역할에서 검토할 후보다. `web`, `react-web`, `react-native`, `expo`, `debugging`, `api`, `spring-boot`, `code-quality`, `architecture` 태그를 작업에 맞게 선택하고 변경과 관련된 규칙만 읽는다. `pilot`은 제한적 시범 사용 가능, `active`는 해당 버전·범위의 시범 근거가 있는 상태다. 무결성 오류는 사용을 멈추고 로컬 수정을 보존한다. 미설치·비활성·은퇴 스킬을 사용했다고 적지 않는다.
+같은 역할에 필요한 태그는 한 번에 지정한다. 예를 들어 Spring 코드 검토는 `select --role verifier --tag code-quality --tag spring-boot`로 두 태그 중 하나 이상에 맞는 후보와 역할의 `common` 후보를 함께 검사한다. 태그 없는 선행 조회는 필요 없다. 같은 작업에서 역할·범위·설치 상태와 원본이 그대로면 결과를 재사용한다. 변경되거나 무결성이 불확실하면 다시 검사한다.
+
+후보 중 변경에 필요한 원본만 출력된 절대 경로에서 읽는다. `pilot`은 제한적 시범 사용 가능, `active`는 해당 버전·범위의 시범 근거가 있는 상태다. 무결성 오류는 사용을 멈추고 로컬 수정을 보존한다. 미설치·비활성·은퇴 스킬을 사용했다고 적지 않는다.
 
 ## 역할별 방법과 결과
 
@@ -26,7 +28,7 @@ python3 scripts/skill_catalog.py select --role frontend --tag web --tag react-we
 | 조율자 | 필요한 역할과 아래 스킬을 선택. 기존 Orca 위임·예산 체계를 유지 | 목표·AC·범위, 선택한 스킬/버전·자료 위치, 선행 조건 |
 | 설계자 | 프로젝트 계약 중심 설계. API는 `--tag api`, 책임·의존 경계는 `--tag architecture`의 reference-only 관점 선택. 필요할 때 `code-quality` 추가 | API·상태·오류 계약, 대안·위험, 구현·검증 경계 |
 | 디자이너 | `frontend-design`, Impeccable `shape`/`critique`; Expo 토큰 작업은 `expo-design-system` | 정확한 기준 시안·고정 요소, 행동 위계·상태·접근성 조건 |
-| 프론트엔드 | Web 지침, React 또는 React Native 규칙, Expo 시스템; 필요 시 polish/harden·break-ui·debugging | 구현, 자체 테스트·실제 화면·연동 범위, 남은 차이 |
+| 프론트엔드 | 스택에 맞게 `web`, `react-web`, `react-native`, `expo` 태그 선택. 필요 시 polish/harden·break-ui·debugging | 구현, 자체 테스트·실제 화면·연동 범위, 남은 차이 |
 | 백엔드 | Spring은 `--tag spring-boot`, 구현·수정 품질은 `--tag code-quality`. 책임 경계 설계가 필요할 때만 `architecture` 추가. API는 `api`, 원인 분석은 `debugging` | API·데이터 변경, 품질 판단·작은 수정과 권한·오류·동시성 등 영향 검증 |
 | 검증자 | 원래 요구사항에서 독립 판정. 백엔드 품질은 `code-quality`, 해당 Spring 변경은 `spring-boot`. 화면은 break-ui·Web·필요한 Impeccable audit | AC별 통과/실패/미검증, 품질 지적·재현·대상 버전·증거 |
 | 업무 문서 작성·편집자 | [역할 스킬](../.agents/skills/ai-role-office-author/SKILL.md)과 실제 환경의 Spreadsheets/Documents 등 해당 형식 스킬. 기존 양식·간결한 편집·계산/출력 확인 | 최종 파일, 실제 검사와 남은 제한; 업무 원본/선호는 비공개 |

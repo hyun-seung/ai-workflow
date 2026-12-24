@@ -6,9 +6,9 @@ Spring Boot 백엔드를 구현·수정하거나 해당 코드를 검토할 때 
 
 ## 선택 → 읽기 → 적용 → 검증
 
-1. 대상 프로젝트 cwd를 유지하고 공통 저장소의 `scripts/skill_catalog.py select --role backend
-   --tag spring-boot`를 호출한다. 검증자는 같은 명령의 role을 `verifier`로 지정한다. 이 명령은
-   새 모델·worker를 실행하지 않는다.
+1. 대상 프로젝트 cwd를 유지하고 [역할별 선택](../skills/README.md)에 `--tag spring-boot`를
+   포함한다. 코드 품질도 다루면 같은 명령에 `--tag code-quality`를 함께 지정한다.
+   선택은 새 모델·worker를 실행하지 않는다.
 2. 반환된 `spring-boot`의 실제 entrypoint, 고정 commit, `pilot`/`active`, 무결성과 `mode=skill`을
    확인하고 그 `SKILL.md`를 읽는다. 아래 표에서 현재 변경에 필요한 참조만 추가로 읽는다.
    같은 작업에서 버전·해시가 같은 읽기 근거는 재사용하며 전체 참조를 반복 주입하지 않는다.

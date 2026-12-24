@@ -10,8 +10,9 @@ Actions 구조·식·컨텍스트 범위를 검사한다. YAML 구문 파싱만�
 이 job은 셸/Python lint 연동을 사용하지 않으며 기존 코드 테스트는 Repository checks가 맡는다.
 Docker 사용법은 [actionlint 공식 문서](https://github.com/rhysd/actionlint/blob/v1.7.12/docs/usage.md#docker)를 따른다.
 
-로컬에서 같은 검사 명령을 실행할 수 있다. 문서 파서는 `requirements-docs.txt`의 고정
-버전을 격리 설치하고 해당 경로를 PYTHONPATH에 추가한다.
+로컬에서 설정 검사 결과만 필요하면 아래 첫 명령에 `--summary`를 붙인다. 성공 시 상태·어댑터·역할
+이름만 출력하며 오류와 종료 코드는 그대로다. 설정값과 지침 경로를 대조할 때는 전체 출력을 사용한다.
+문서 파서는 `requirements-docs.txt`의 고정 버전을 격리 설치하고 해당 경로를 PYTHONPATH에 추가한다.
 
 ```sh
 python3 scripts/workflow.py check --project .

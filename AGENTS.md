@@ -43,6 +43,6 @@
 
 ## 이 저장소를 수정할 때
 
-- 설정은 `python3 scripts/workflow.py check --project .`, Python은 `python3 -m unittest discover -s tests -v`로 확인하되 변경 영향에 맞는 검사만 실행한다. 화면 로직에는 `node --test tests/test_trace_frontend.cjs`도 적용한다.
+- 설정은 `python3 scripts/workflow.py check --project . --summary`로 확인한다. 설정값·경로를 검토할 때는 처음부터 `--summary`를 뺀다. Python은 `python3 -m unittest discover -s tests -v` 중 변경 영향에 맞는 검사를 실행하고 화면 로직에는 `node --test tests/test_trace_frontend.cjs`도 적용한다.
 - [공개 fixture CI](runtime/repository-checks.md)의 로컬·원격 결과를 구분한다. workflow 변경은 actionlint도 검사하며 YAML 파싱만으로 통과를 주장하지 않는다. 실제 앱·hook·사용자 DB를 CI에 연결하지 않는다.
 - 공식 지침·모델 권고 갱신에만 [정기 점검 절차](runtime/guidance-maintenance.md)를 읽는다. 문서 권고와 실제 설치 지원·강제 수단을 구분한다.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Combine [skill tags](skills/README.md) in one lookup per role. The catalog now validates each entrypoint from the bytes used for its checksum.
+- Use `python3 scripts/workflow.py check --project . --summary` for a short configuration report. Full output remains the default and both modes run the same checks.
 - Use [previous corrections](runtime/backend-quality.md#실제-수정-사례로-읽기-기준-정하기) to check the first backend implementation and the final diff. Clarify state changes, mapping, logging and guard clauses with a [Java example](examples/backend-quality-trial/README.md#java-읽기-예시) that keeps a useful `else`.
 - Clarify [project setup](projects/README.md) for linked source trees and optional private role preferences. A checkout includes neither personal records nor a scheduled collector.
 
