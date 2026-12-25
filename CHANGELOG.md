@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [Preview up to four native turns](runtime/request-measurement.md#조율자와-추가-대화-턴의-사용량-빠른-확인) from one coordinator session in a single scan. Show missing measurements separately and leave approval-review usage unverified.
+- Turn [previous corrections](principles/change-quality.md#기준-사례와-수정-피드백) into checks for the first design, screen or document. Review both the original failure and any valid behavior a broad fix could block.
+- Startup diagnostics report whether a local feedback guide exists without reading it. Verify project and role preferences separately from the checkout version.
 - Combine [skill tags](skills/README.md) in one lookup per role. The catalog now validates each entrypoint from the bytes used for its checksum.
 - Use `python3 scripts/workflow.py check --project . --summary` for a short configuration report. Full output remains the default and both modes run the same checks.
 - Use [previous corrections](runtime/backend-quality.md#실제-수정-사례로-읽기-기준-정하기) to check the first backend implementation and the final diff. Clarify state changes, mapping, logging and guard clauses with a [Java example](examples/backend-quality-trial/README.md#java-읽기-예시) that keeps a useful `else`.

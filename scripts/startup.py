@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -186,6 +187,17 @@ def probe_environment(environment, source, environ, project, timeout):
             "session_identity_confirmed": False, "command": cli}
 
 
+def personal_feedback_guide(root):
+    """Observe only the local guide's directory entry, never its contents or link target."""
+    try:
+        info = (root / ".ai-role-feedback.local.md").lstat()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unverified"
+    return "present" if stat.S_ISREG(info.st_mode) and info.st_size else "unverified"
+
+
 def startup_diagnostics(environment):
     """Keep implementation support separate from this conversation's adoption."""
     from workflow_version import local_version
@@ -194,6 +206,8 @@ def startup_diagnostics(environment):
         "checkout": local_version(root=ROOT),
         "conversation_applied_version": "unverified",
         "role_instructions_read": "unverified",
+        "personal_feedback_guide": personal_feedback_guide(ROOT),
+        "personal_preferences_applied": "unverified",
         "controller_adapter": "orca_managed" if environment == "orca" else "unavailable",
         "request_consent_and_native_readiness": "unverified",
         "usage_collection": "unverified",
@@ -201,6 +215,7 @@ def startup_diagnostics(environment):
         "next_checks": [
             "reuse_existing_refresh_record_or_check_new_task",
             "read_only_selected_role_instructions",
+            "check_project_and_role_preferences_if_configured",
             "verify_project_scope_consent_and_native_support_before_dispatch",
             "verify_stop_import_and_replay_before_claiming_usage_coverage",
         ],

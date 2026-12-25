@@ -33,11 +33,17 @@ python3 /example/ai-workflow/scripts/startup.py \
 이 도구가 확인하지 않으므로 모두 `unverified`다. `next_checks`는 점검 항목이며 자동 실행하지 않는다.
 기존 연결 오류·누락·timeout은 그대로 실패하며 진단을 위해 다른 앱으로 우회하지 않는다.
 
+`personal_feedback_guide`는 공통 checkout의 개인 선호 안내 파일을 열지 않고 확인한다.
+비어 있지 않은 일반 파일은 `present`, 없으면 `missing`, 빈 파일·링크·조회 오류는 `unverified`다.
+`personal_preferences_applied`는 항상 `unverified`다. 진단은 개인 기록을 읽거나 수집기를 실행하지 않는다.
+
 다음 조치는 현재 필요한 범위만 선택한다.
 
 1. [갱신 확인](workflow-refresh.md)의 기존 관측을 대조한다. 새 논리 작업에서만 필요한
    문서를 확인·읽고 ack하며, 진행 중 작업의 승인·snapshot을 갱신하지 않는다.
-2. 실제 역할·스킬을 읽었는지 확인한다. 역할 경로·설치·가이드 선택을 읽기 완료로 쓰지 않는다.
+2. 해당 작업의 역할·스킬 읽기와 [프로젝트별 선호 조회](../projects/README.md)를 구분한다.
+   적용을 판단할 때는 해당 역할의 기준이 실제 변경이나 검토에 쓰였는지 대조한다.
+   다른 대화의 관측이나 파일 존재만으로 적용을 확정하지 않는다.
 3. 위임이 필요하면 [개발 진입 계약](development-workflow.md)에 따라 프로젝트·수용·native
    지원을 확인한다. 단순 로컬 작업에 진단용 worker를 추가하지 않는다.
 4. 사용량 완료를 주장하려면 [Stop 수집](completion-hook.md)과 수입·replay의 실제 근거를

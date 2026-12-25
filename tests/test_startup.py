@@ -226,6 +226,26 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(result['diagnostics']['usage_collection'], 'unverified')
         self.assertFalse(result['connection']['session_identity_confirmed'])
 
+    def test_feedback_guide_metadata_never_confirms_application(self):
+        guide = self.project / '.ai-role-feedback.local.md'
+        with patch.object(startup, 'ROOT', self.project):
+            missing = startup.startup_diagnostics('orca')
+            self.assertEqual(missing['personal_feedback_guide'], 'missing')
+            self.assertEqual(missing['personal_preferences_applied'], 'unverified')
+            guide.touch()
+            self.assertEqual(startup.personal_feedback_guide(self.project), 'unverified')
+            guide.write_text('PRIVATE_NOTE')
+            with patch.object(Path, 'lstat', side_effect=PermissionError):
+                self.assertEqual(startup.personal_feedback_guide(self.project), 'unverified')
+            with patch.object(Path, 'read_text', side_effect=AssertionError('no private text')):
+                found = startup.startup_diagnostics('paseo')
+            self.assertEqual(found['personal_feedback_guide'], 'present')
+            self.assertEqual(found['personal_preferences_applied'], 'unverified')
+            self.assertNotIn('PRIVATE_NOTE', json.dumps(found))
+            guide.rename(self.project / 'private.md')
+            guide.symlink_to(self.project / 'private.md')
+            self.assertEqual(startup.startup_diagnostics('orca')['personal_feedback_guide'], 'unverified')
+
     def test_missing_release_and_legacy_output(self):
         with patch.object(startup, 'ROOT', self.project):
             self.assertEqual(startup.startup_diagnostics('orca')['checkout']['release']['status'], 'missing')

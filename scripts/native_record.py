@@ -251,7 +251,8 @@ def _launch_profile(raw, path, target, stage):
                 'path': str(path), 'sha256': hashlib.sha256(raw).hexdigest()})
 
 
-def _read_session_snapshot(project, session_file, session_id, archived_project=False, *, selection=None, accounting_source=None):
+def _read_session_snapshot(project, session_file, session_id, archived_project=False, *, selection=None,
+                           accounting_source=None, projection=None):
     """Read metadata only from one explicit, stable Orca/Codex source."""
     original = Path(project).expanduser()
     if archived_project and not original.is_absolute():
@@ -268,7 +269,8 @@ def _read_session_snapshot(project, session_file, session_id, archived_project=F
     meta = None
     digest = hashlib.sha256()
     size = 0
-    projection = _TurnProjection(selection) if selection else None
+    if projection is None and selection:
+        projection = _TurnProjection(selection)
     if accounting_source not in (None, 'token_usage_record'):
         raise ValueError('invalid_accounting_source')
     typed = accounting_source == 'token_usage_record' or bool(selection and selection.get('accounting_source') == 'token_usage_record')

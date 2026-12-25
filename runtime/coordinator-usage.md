@@ -1,5 +1,7 @@
 # 조율자 실행 턴의 토큰 수집
 
+같은 대화의 여러 턴을 DB에 쓰지 않고 확인하려면 [읽기 전용 사용량 조회](request-measurement.md#조율자와-추가-대화-턴의-사용량-빠른-확인)를 사용한다.
+
 schema2 선택 수집에서만 응답별 별도 계열을 명시할 수 있다. 옵션과 엄격한 실패 조건은
 [response-record accounting](coordinator-collection-flow.md#explicit-response-record-accounting)을 따른다.
 기본 token_count와 기존 저장 기록의 의미는 유지한다.
