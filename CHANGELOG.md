@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce Python-level scanning of long text during native JSON depth checks. Keep the existing nesting limit, escape handling and full JSON validation.
+- [Opt a coordinator session into local SQLite storage](runtime/request-measurement.md#승인-검토-귀속과-턴-자동-저장) for closed turns and their measured approval reviews. Use `status` to check the first save path without retrying collection. Replays preserve prior measurements and worker traces stay separate.
 - [Preview up to four native turns](runtime/request-measurement.md#조율자와-추가-대화-턴의-사용량-빠른-확인) from one coordinator session in a single scan. Show missing measurements separately and leave approval-review usage unverified.
 - Turn [previous corrections](principles/change-quality.md#기준-사례와-수정-피드백) into checks for the first design, screen or document. Review both the original failure and any valid behavior a broad fix could block.
 - Startup diagnostics report whether a local feedback guide exists without reading it. Verify project and role preferences separately from the checkout version.

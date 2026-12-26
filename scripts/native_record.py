@@ -68,7 +68,19 @@ def reject_constant(_):
     raise ValueError("nonfinite_json")
 
 
+_JSON_STRUCTURE = re.compile(rb'\\.|["{}\[\]]', re.DOTALL)
+
+
 def bounded_json_depth(raw, maximum=64):
+    # Even counting delimiters inside strings gives an upper bound on depth.
+    openings = raw.count(b'{') + raw.count(b'[')
+    if openings <= maximum:
+        return
+    # Sparse text benefits from skipping non-structural bytes. Keep escape pairs
+    # intact, including escaped newlines. Dense JSON is faster to scan directly.
+    if openings + raw.count(b'"') + raw.count(b'\\') < len(raw) // 8:
+        raw = (byte for match in _JSON_STRUCTURE.finditer(raw) for byte in match[0])
+
     depth = 0
     quoted = escaped = False
     for byte in raw:
@@ -393,6 +405,11 @@ class ResponseSequence:
         self.previous_time = None
         self.seen = set()
 
+    def matches(self, p, boundary):
+        return (p['thread_id'] == self.session and p['session_id'] == self.session and
+                p['root_turn_id'] == p['turn_id'] and boundary and
+                boundary['kind'] == 'task_started' and boundary['turn_id'] == p['turn_id'])
+
     def accept(self, p, boundary, *, predecessor=False):
         keys = (*TOKENS, 'cache_write_input_tokens')
         required = {'thread_id', 'session_id', 'turn_id', 'root_turn_id',
@@ -402,10 +419,7 @@ class ResponseSequence:
             raise ValueError('selected_response_invalid')
         for k in ('thread_id', 'session_id', 'turn_id', 'root_turn_id', 'response_id'):
             identifier(p.get(k))
-        if (p['thread_id'] != self.session or p['session_id'] != self.session or
-                p['root_turn_id'] != p['turn_id'] or not boundary or
-                boundary['kind'] != 'task_started' or boundary['turn_id'] != p['turn_id'] or
-                p['response_id'] in self.seen):
+        if not self.matches(p, boundary) or p['response_id'] in self.seen:
             raise ValueError('selected_response_identity')
         if len(self.seen) >= 100000: raise ValueError('selected_source_limit')
         self.seen.add(p['response_id'])

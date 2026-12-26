@@ -1,7 +1,7 @@
 # 실제 작업 한 건의 시간·사용량 관측
 
 같은 완료 기준의 실제 작업에 측정을 연결한다. 측정을 위한 별도 worker·모델 호출·시험
-작업을 만들지 않는다. 아래는 기존 수집·비교 도구를 사용하는 운영 지침이며 상시 자동 수집기가 아니다.
+작업을 만들지 않는다. 조율자 자동 저장은 아래 절차로 따로 등록한 세션에서만 동작한다.
 
 ## 시작할 때 고정할 것
 
@@ -56,10 +56,47 @@ python3 scripts/preview_turn_usage.py --project /example/product \
 | 1 | 일부 또는 전부 미측정이다. 해당 행의 `reason`을 확인한다. 측정된 턴이 없으면 소계는 `null`이다. |
 | 2 | 중복 ID, 잘못된 원본·카운터, 원본 변경, 작업자 배정 등으로 확인을 중단했다. 소계를 사용하지 않는다. |
 
-승인 검토 설정이나 대기 시간은 별도 검토 세션의 토큰 근거가 아니다. 검토 세션과 원 요청의
-소유 관계 및 독립적인 사용량이 확인되지 않으므로 `approval_review`는 `unverified`로 남긴다.
-이 명령은 다른 세션을 검색하거나 Stop을 만들거나 DB에 기록하지 않는다. 결과로 업무 귀속을
-확정하거나 기존 수입 절차의 검토를 대체할 수 없다.
+이 조회 명령은 다른 세션을 검색하거나 DB를 변경하지 않는다. 승인 검토는 `unverified`로 남는다.
+
+## 승인 검토 귀속과 턴 자동 저장
+
+신뢰한 [Stop 훅](completion-hook.md)이 있고 작업자 수집에서 이미 제외한 Orca·Codex 조율 세션에만
+별도로 켠다. 다음은 가상 경로와 ID다. `enable`은 이후 전달되는 Stop에 적용한다. 이전 기록이나
+누락된 턴은 `sync`에 종료된 턴 ID를 1~4개 지정한다. `disable`은 대기 목록을 비우고 기존 측정은 보존한다.
+
+```sh
+python3 scripts/turn_usage_store.py enable --config /private/example/hook.json --session-id session_example
+python3 scripts/turn_usage_store.py status --config /private/example/hook.json --session-id session_example --turn-id first_turn
+python3 scripts/turn_usage_store.py sync --config /private/example/hook.json --session-id session_example --turn-id first_turn
+python3 scripts/turn_usage_store.py disable --config /private/example/hook.json --session-id session_example
+```
+
+자동 저장 여부를 확인할 때는 `sync` 전에 `status`로 한 턴을 조회한다. 이 명령은 원본을
+다시 수집하거나 DB를 변경하지 않는다. 저장된 턴은 `saved`(종료 코드 0), 대기 중이거나
+기록이 없으면 `pending` 또는 `missing`(1), 조회 오류는 2다.
+
+`first_save`는 조율자 행을 처음 저장한 경로다. `review_first_saves`는 승인 검토 행을
+최초 저장 경로별로 센 값이다. 확인된 검토 행이 없으면 `null`이다. 예를 들어 조율자는
+`stop`이고 검토가 `{"sync": 2}`이면 검토 두 건은 나중에 수동으로 추가한 것이다.
+
+해당 턴의 Stop에서 저장하면 `stop`, 같은 턴을 포함해 이후 Stop에서 대기분을 처리하면
+`stop_retry`, 수동 저장은 `sync`다. 출처를 기록하기 전의 행은 `unknown`으로 남긴다.
+재처리해도 최초 경로는 유지된다. 이 값은 로컬 수집기의 처리 경로만 나타내며 앱 호출의
+진위를 인증하지 않는다.
+
+- 로컬 `~/.codex/state_5.sqlite`의 같은 프로젝트·계정·사용자에서 후보를 좁힌다. 시각은 검색과
+  구간 검사에만 사용한다. 승인 검토 원본의 부모 세션, `guardian_review` 시작 기록의 부모·루트 턴,
+  응답과 종료 기록이 모두 일치해야 해당 조율 턴에 연결한다. 조율 원본은 1 GiB, 검토 후보는
+  64개·합계 128 MiB까지다. 원본 교체, 귀속 충돌, 중복 응답, 누적값 불일치가 있으면 저장을 거부한다.
+- 훅 설정의 비공개 `directory` 아래 세션별 `native-turns-*.sqlite3`에 구간·식별자·카운터와
+  응답 ID 해시를 기록한다. 대화 본문·명령·승인 내용은 저장하지 않는다. 닫히지 않은 턴은
+  측정에 포함하지 않는다. Stop이 먼저 도착하면 턴 ID를 남겨 다음 Stop에서 이전 대기분을
+  최대 세 건까지 함께 확인한다. 마지막 Stop 이후 원본이 늦게 기록됐거나 훅이 시간 초과되면
+  `sync`로 다시 수집한다. 같은 측정은 한 번만 저장한다.
+- `approval_tokens`는 확인된 검토만 합산하며 근거가 없으면 `null`이다. `measured_subtotal`에는
+  이 값이 이미 포함된다. `added`는 새로 저장한 행 수다. 물리적인 조율 턴과 그 검토를 묶은
+  부분합으로, 전체 업무 비용·과금액이 아니다. 기존 trace DB와 별도이며 같은 턴을 두 번 더하지
+  않는다. 공식 요청 등록·검토·수입 절차는 유지한다.
 
 ## 효과를 비교할 때
 

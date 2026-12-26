@@ -40,12 +40,14 @@ python3 scripts/completion_hook.py --config /private/path/completion-hook.json -
 
 ## 이벤트 처리
 
-선택적 config 필드 `"ignored_session_ids": ["session_example"]`는 명시한 세션의 라우팅 제외만 뜻한다. 생략 또는 빈 목록은 기존 동작이다. 최대 64개이며 기존 identifier 문법(영숫자로 시작, 영숫자·`_.:-`, 최대 200자)의 문자열만 받는다. 중복·NUL·공백·다른 타입은 `invalid_ignored_session_ids`로 거부한다. trim·prefix·wildcard·역할/모델/공급자 추론은 없다. 유효한 전체 Stop 입력과 프로젝트 대조 뒤 정확히 일치하면 `ignored/explicit_session_exclusion`을 반환하고 원본 읽기·재시도·세션 receipt/metadata·DB 수입을 하지 않는다. CLI는 조용히 `{}`를 반환한다. 제외 세션의 토큰은 미측정이며 출처 인증이나 자동 조율자 수집을 뜻하지 않는다. 목록에 없는 등록 worker의 잘못된 출처는 계속 오류다.
+선택적 config 필드 `"ignored_session_ids": ["session_example"]`는 명시한 세션의 라우팅 제외만 뜻한다. 생략 또는 빈 목록은 기존 동작이다. 최대 64개이며 기존 identifier 문법(영숫자로 시작, 영숫자·`_.:-`, 최대 200자)의 문자열만 받는다. 중복·NUL·공백·다른 타입은 `invalid_ignored_session_ids`로 거부한다. trim·prefix·wildcard·역할/모델/공급자 추론은 없다. 유효한 전체 Stop 입력과 프로젝트 대조 뒤 정확히 일치하면 작업자 수집기는 `ignored/explicit_session_exclusion`을 반환하고 원본 읽기·재시도·세션 receipt/metadata·DB 수입을 하지 않는다. 별도 등록이 없으면 CLI는 `{}`를 반환하며 제외 세션의 토큰은 미측정이다. 목록에 없는 등록 worker의 잘못된 출처는 계속 오류다.
+
+[조율 턴과 승인 검토 자동 저장](request-measurement.md#승인-검토-귀속과-턴-자동-저장)을 따로 켠 경우에만 CLI가 작업자 제외 판정 후 해당 세션의 전용 DB를 갱신한다. 이 단계의 오류는 고정된 안내만 남기고 작업 진행이나 승인에 영향을 주지 않는다.
 
 이 옵션은 측정 binding에서만 제외한다. 기존 여섯 config 필드와 event·run·plan·snapshot 검증은 그대로 유지하고 과거 receipt/metadata/DB를 고치지 않는다. 기존 collected 영수증은 무관한 제외 목록 추가 후 수집 replay와 복구 점검/재처리가 가능하다. 실제 측정 설정 변경은 계속 충돌이다. 운영 목록 적용은 별도 검토한 한 비공개 config를 백업한 뒤 수행하며 전역 hook/settings를 수정하지 않는다.
 
 - stdin은 최대 1 MiB JSON이며 중첩 깊이는 64단계로 제한한다. ledger·영수증의 컨테이너 형식도 검사하고 JSON 파서의 과도한 중첩 오류를 경고 경로로 처리한다. `Stop`·정확한 ID·절대 경로·stop 상태 형식과 유한 숫자를 검사한다. 마지막 응답·권한·모델 등의 원문 필드는 보관하지 않는다.
-- hook이 제공한 **한 원본 파일**만 읽으며 세션 폴더를 탐색하지 않는다. session_meta의 Orca 출처·session ID·cwd를 대조하고 task/dispatch에 맞는 opt-in ledger operation을 찾는다. ledger 조율자·프로젝트·Codex 공급자·수입 역할을 확인한다.
+- 작업자 수집은 hook이 제공한 **한 원본 파일**만 읽으며 세션 폴더를 탐색하지 않는다. session_meta의 Orca 출처·session ID·cwd를 대조하고 task/dispatch에 맞는 opt-in ledger operation을 찾는다. ledger 조율자·프로젝트·Codex 공급자·수입 역할을 확인한다.
 - 비동기 hook이 native `task_complete` 기록보다 먼저 도착할 수 있다. 등록 영수증과 원본 flush를 각각 최대 5회, 0.5초 간격으로만 확인한다. 별도 서버·상시 감시·추가 모델 호출·Orca inbox polling은 없다. 맞는 배정이 없으면 ignored, 등록된 턴이 닫히지 않거나 측정 근거가 없으면 pending이며 DB에 0 토큰을 넣지 않는다.
 - session/turn별 잠금과 입력 바인딩을 사용한다. 배정·계획은 pending 단계부터 고정한다. DB 수입 전에 event/config·operation identity/plan·snapshot/hash를 담은 복구 가능한 intent를 먼저 영수증에 보관하고, snapshot 파일과 기존 `import_usage`를 순서대로 처리한다. 원본 snapshot 파일을 쓰기 전 중단돼도 intent에서 복원하며 해시·계획이 바뀌면 거부한다. 저장 뒤 영수증을 남기며 파일/DB 중간 실패는 같은 입력으로 재시도한다. 성공 replay에서도 snapshot 해시와 operation 바인딩을 확인하고 멱등 수입한다.
 - stdout은 JSON만 반환하고 작업 계속/중단/권한 결정 필드는 출력하지 않는다. 실패 시 경고를 반환하며 작업을 재실행하거나 자동 승인하지 않는다. pending/실패는 미수집으로 보고한다. DB 충돌·잘못된 출처는 재해석해서 성공으로 바꾸지 않는다.

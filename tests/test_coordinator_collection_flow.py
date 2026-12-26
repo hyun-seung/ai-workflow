@@ -457,7 +457,6 @@ class ResponseRecordFlowTests(unittest.TestCase):
         import copy
         import native_record
         import trace_usage
-        from trace_store import Store
         self.selected(); original = copy.deepcopy(self.f.rows)
         usage = json.loads((self.directory/'review.json').read_bytes())['turn_usage']
         before = self.f.data()
@@ -470,7 +469,7 @@ class ResponseRecordFlowTests(unittest.TestCase):
                 changed = copy.deepcopy(usage); changed['response_records'][0]['payload'][key] = value
                 record = self.f.inputs/'invalid-model.json'; record.write_text(json.dumps({'turn_usage': changed}))
                 with self.assertRaisesRegex(ValueError, 'selected_response_invalid'):
-                    trace_usage.import_usage(Store(self.f.db), record)
+                    trace_usage.import_usage(self.f.store, record)
                 self.assertEqual(before, self.f.data())
 
     def test_compaction_explicit_api_cli_append_replay(self):

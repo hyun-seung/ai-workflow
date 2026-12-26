@@ -41,6 +41,31 @@ def usage(inputs=100, outputs=20, **changes):
     return event('event_msg', {'type': 'token_count', 'info': {'total_token_usage': values}})
 
 
+class JsonDepthTests(unittest.TestCase):
+    def test_exact_limit_and_mixed_containers_after_escaped_text(self):
+        for slashes in (0, 1, 2, 7, 32):
+            with self.subTest(slashes=slashes):
+                value = '한글' * 1500 + '\\' * slashes + '"' + '{[' * 100 + '\\' * slashes
+                text = json.dumps(value, ensure_ascii=False).encode()
+                prefix, suffix = b'{"k":[' * 32, b']}' * 32
+                raw = prefix + text + suffix
+                nr.bounded_json_depth(raw)
+                json.loads(raw)
+                with self.assertRaisesRegex(ValueError, '^json_depth_limit$'):
+                    nr.bounded_json_depth(prefix + text + b',[]' + suffix)
+
+    def test_depth_is_not_the_total_number_of_containers(self):
+        nr.bounded_json_depth(b'[' + b'{},' * 500 + b'[]]', maximum=2)
+        nr.bounded_json_depth(b'[[0]]', maximum=2)
+        with self.assertRaisesRegex(ValueError, '^json_depth_limit$'):
+            nr.bounded_json_depth(b'[[{}]]', maximum=2)
+
+    def test_escape_before_ordinary_text_does_not_hide_closing_quote(self):
+        raw = b'["' + b'x' * 4096 + b'\\n",{"key":[]}]'
+        with self.assertRaisesRegex(ValueError, '^json_depth_limit$'):
+            nr.bounded_json_depth(raw, maximum=2)
+
+
 class SelectedReaderTests(unittest.TestCase):
     def setUp(self):
         import test_collect_request_usage

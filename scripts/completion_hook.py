@@ -1293,6 +1293,15 @@ def main(argv=None):
         payload = json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_number, parse_float=finite_float)
         result = _collect(config, payload, observation=observation)
         observe(observation, 'finish', result=result)
+        if result.get('reason') == 'explicit_session_exclusion':
+            # Worker exclusion is unchanged. Coordinator accounting requires
+            # a separate, matching local enrollment and never writes worker events.
+            try:
+                from turn_usage_store import on_stop
+                on_stop(config, event_input(payload))
+            except Exception:
+                print(json.dumps({'systemMessage': 'Coordinator usage not saved. Check local turn usage sync.'}))
+                return 0
         # Stop hook stdout is JSON, never a continuation or permission decision.
         if result['status'] in {'pending','waiting'}:
             print(json.dumps({'systemMessage': 'Usage collection pending: source turn is unregistered or not closed.'}))
