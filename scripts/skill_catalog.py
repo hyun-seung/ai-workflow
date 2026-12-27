@@ -283,6 +283,21 @@ def rollback(root, state, skill_id, reason):
     save(root, state, "rollback", skill_id, reason, current)
 
 
+def selected_skills(root, state, role, tags):
+    rows = []
+    for entry in state["skills"].values():
+        spec = entry["spec"]
+        if role is not None:
+            if role not in spec["roles"] or entry["status"] not in {"active", "pilot"}:
+                continue
+            if "common" not in spec["tags"] and not set(tags) & set(spec["tags"]):
+                continue
+        path = verify_entry(root, entry)
+        rows.append({"id": spec["id"], "status": entry["status"], "mode": spec["mode"],
+                     "entrypoint": str(path / "SKILL.md"), "roles": spec["roles"], "tags": spec["tags"]})
+    return rows
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -333,17 +348,7 @@ def main(argv=None):
                 rollback(root, state, args.id, args.reason)
                 print("restored-previous-version")
             else:
-                rows = []
-                for entry in state["skills"].values():
-                    spec = entry["spec"]
-                    if args.command == "select":
-                        if args.role not in spec["roles"] or entry["status"] not in {"active", "pilot"}:
-                            continue
-                        if "common" not in spec["tags"] and not set(args.tag) & set(spec["tags"]):
-                            continue
-                    path = verify_entry(root, entry)
-                    rows.append({"id": spec["id"], "status": entry["status"], "mode": spec["mode"],
-                                 "entrypoint": str(path / "SKILL.md"), "roles": spec["roles"], "tags": spec["tags"]})
+                rows = selected_skills(root, state, getattr(args, "role", None), getattr(args, "tag", ()))
                 missing = [s["id"] for s in catalog["skills"] if s["id"] not in state["skills"]]
                 print(json.dumps({"skills": rows, "not_installed": missing}, ensure_ascii=False, indent=2))
                 if args.command == "check" and missing:

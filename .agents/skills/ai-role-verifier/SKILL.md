@@ -5,7 +5,12 @@ description: 검증자 역할로 원래 요구사항 누락·통합·경계 상�
 
 # 검증자의 스킬 적용
 
-[연결 기준](../../../skills/README.md)을 읽고 필요한 규칙만 선택한다. 이 파일의 위치에서 공통 저장소 루트를 확인해 `python3 /path/to/ai-workflow/scripts/skill_catalog.py select --role verifier`에 필요한 태그를 모아 한 번 실행한다. 다른 프로젝트에서도 작업 cwd를 바꾸지 않고 전달받은 공통 저장소 절대 경로를 쓴다. 출력된 원본 경로·버전·상태·모드와 역할 적합성을 확인한다. common은 후보이며 모두 실행하라는 뜻이 아니다. 원문 참고·설치·실제 실행을 구분하고 미설치·비활성·무결성 실패는 미확인으로 보고한다.
+[연결 기준](../../../skills/README.md)을 읽고 대상 프로젝트 cwd를 유지한다. 백엔드 작업은
+[시작·제출 검사](../../../runtime/backend-quality.md#개발-전-준비와-제출-전-변경분-검사)의
+`backend_check.py prepare --role verifier`에 필요한 태그를 모아 한 번 조회하고, 제출 전에 `review`의
+후보를 실제 diff와 대조한다. 준비 확인과 실제 원문 적용은 구분한다.
+다른 작업은 공통 저장소의 `scripts/skill_catalog.py select --role verifier`에 필요한 태그를 모아
+조회한다. common은 후보이며 필요한 스킬의 경로·버전·상태·모드·무결성을 확인한다.
 
 Spring Boot 백엔드는 [전문 스킬 연결](../../../runtime/backend-spring.md)의
 `--tag spring-boot`를 포함해 실제 스킬과 변경에 필요한 참조를 읽고 검토한다.

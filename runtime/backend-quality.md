@@ -17,6 +17,55 @@
 | 제출·검토·이전 지적·동시 편집/검사 | [제출과 검토](backend-review.md) |
 | 역할 지침의 실제 효과를 시험하는 작업 | [평가 기준 과제](../examples/backend-quality-trial/README.md) |
 
+## 개발 전 준비와 제출 전 변경분 검사
+
+구현자와 백엔드 검토자는 대상 프로젝트에서 아래 두 시점에 [검사 명령](../scripts/backend_check.py)을
+사용한다. 역할 지침으로 호출하며 Git hook·CI·Controller 자동 차단은 설치하지 않는다.
+
+### 시작할 때
+
+`WORKFLOW_ROOT`는 공통 checkout, `PROJECT_ROOT`는 실제 대상 모듈의 절대 경로다.
+아래는 개인 가이드에 이 조회법이 명시된 Spring Boot 구현 예시다. **출력에 개인 요약이 포함되므로
+비공개로만 확인하고 로그·공개 저장소·인계문에 복사하지 않는다.**
+
+```sh
+python3 -B "$WORKFLOW_ROOT/local/role-feedback/feedback.py" brief "$PROJECT_ROOT" backend |
+  python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" prepare --role backend --tag spring-boot --feedback-stdin
+```
+
+- 공통 checkout에 개인 연결이 없으면 첫 명령과 파이프, `--feedback-stdin`을 뺀다. 조회 제외
+  대상은 조회하지 않고 `--feedback-excluded`를 쓴다. 검토는 `brief "$PROJECT_ROOT" verifier backend`와
+  `--role verifier`를 쓴다. 이미 같은 범위의 유효한 조회 결과가 있으면 재사용한다.
+  입력은 역할과 형식만 검사하므로 원본 모듈과 실제 조회 성공을 확인한다. 빈 배열은 해당 선호 없음이다.
+- `prepare`가 기존 카탈로그 조회를 겸한다. `code-quality`는 기본이며 빌드에서 Spring Boot를
+  확인한 경우만 `--tag spring-boot`를 넣는다. 필요하면 `api`, `architecture`, `debugging` 태그를
+  함께 지정한다. `available`은 준비 상태다. [품질 스킬](backend-skill-usage.md)과 해당
+  [Spring 원본](backend-spring.md)의 적용 범위·버전을 확인하고 필요한 부분을 읽는다.
+  관련 선호가 있으면 첫 구현과 제출 전에 같은 질문으로 대조한다.
+- 필수 `clean-code`와 선택한 `spring-boot`는 해당 태그·역할의 사용 가능 `skill`이어야 한다.
+  누락·후보 없는 태그·연결된 개인 요약 미확인은 `incomplete`(종료 1)다. 누락된 부분은
+  적용했다고 보고하지 말고 프로젝트 지침에 따라 확인 가능한 작업을 계속한다.
+
+### 제출하기 전에
+
+```sh
+python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" review --project "$PROJECT_ROOT" --base HEAD -- src/Order.java tests/OrderTest.java
+```
+
+작업 시작 커밋과 변경한 프로젝트 상대 경로를 지정한다. 기본값은 `HEAD`다. 현재 작업 파일과
+비교하므로 이미 커밋했다면 시작 커밋을 명시한다. 새 파일도 직접 넣는다. UTF-8 일반 파일을
+한 번에 64개, 각 1 MiB까지 받는다. 스테이징한 내용만 따로 검사하지 않으므로 커밋 대상과 작업 파일의 일치 여부, 이름 변경과 파일 목록은
+별도로 확인한다. 삭제·미지원 파일은 `partial`(종료 1), 입력·무결성·파싱·도구 오류는
+`unverified`(종료 2)로 남기고 해당 범위를 직접 검토한다.
+
+- Python AST와 Java [JDK 구문 분석기](../scripts/BackendReview.java)(JDK 17 이상)가 현재 소스를
+  읽어 추가·수정 행에서 종료 분기 뒤 `else`와 예외 무시 후보를 찾는다. Java는 시작 클래스 밖
+  지역 `var`와 `Map<String, Object>`도 확인한다. 프로젝트 빌드와 타입 해석은 수행하지 않는다.
+- `scanned`(종료 0)에서도 `candidates`의 파일·행·규칙을 [제출 전 읽기 점검](backend-review.md)에
+  대조한다. 명시 규칙 위반은 수정하고 영향 검사를 다시 한다. 직렬화 경계 등 정당한 예외와
+  선택적 권고는 구분한다. 후보 수로 반려하지 않는다. 검토자는 시작 커밋·검사 파일 목록·해시가
+  일치하면 결과를 재사용하고 책임·이름·분기 순서와 실제 부수효과를 독립 판단한다.
+
 ## 구현 전에 확인할 기준
 
 실제 언어·프레임워크·데이터 접근 방식, 패키지/레이어 구조와 의존 방향, 오류·설정·트랜잭션
