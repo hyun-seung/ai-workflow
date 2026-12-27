@@ -111,7 +111,30 @@ def load(path, project):
     return tasks
 
 
-def measure(project, directory, work=None, event=None):
+def check_event(history, event):
+    """Choose the transition while holding the same lock that persists it."""
+    if event["action"] == "start":
+        require(history, "unknown_work")
+        if history[-1]["action"] == "start" and history[-1]["reason"] == event["reason"]:
+            return None
+        return event
+
+    require(event["action"] == "present", "invalid_transition")
+    snapshot, time_missing = event["snapshot"], event["time_missing"]
+    if not history:
+        require(not time_missing, "no_correction_started")
+        return dict(action="submit", snapshot=snapshot)
+    state = replay(history)
+    if state["phase"] == "pending":
+        last = next(e for e in reversed(history) if "snapshot" in e)
+        require(snapshot == last["snapshot"], "no_correction_started")
+        require(time_missing == last.get("time_missing", False), "different_time_coverage")
+        return None
+    require(state["phase"] in ("active", "paused"), "work_closed")
+    return dict(action="resubmit", snapshot=snapshot, time_missing=time_missing)
+
+
+def measure(project, directory, work=None, event=None, *, from_check=False):
     project = project.resolve(strict=True)
     require(project.is_dir(), "invalid_project")
     directory = directory.expanduser().absolute()
@@ -124,6 +147,8 @@ def measure(project, directory, work=None, event=None):
         tasks = load(path, project)
         if key is None:
             return summarize([replay(history) for history in tasks.values()])
+        if from_check and key not in tasks:
+            return {"phase": "new"}
         require(key in tasks, "unknown_work")
         return replay(tasks[key])
 
@@ -134,12 +159,23 @@ def measure(project, directory, work=None, event=None):
             if other != key:
                 replay(history)
         history = tasks.setdefault(key, [])
+        if from_check:
+            event = check_event(history, event)
+            if event is None:
+                return dict(replay(history), recorded=False)
         history.append(dict(event, at=io.now()))
         result = replay(history)
         data = {"version": 1, "project": project_key, "tasks": tasks}
         require(len(json.dumps(data, indent=2)) + 1 <= 16 * 1024 * 1024, "record_full")
         io.save(path, data, project)
+        if from_check:
+            result.update(recorded=True, action=event["action"])
         return result
+
+
+def failure(exc):
+    code = str(exc) if type(exc) is ValueError and re.fullmatch("[a-z_]+", str(exc)) else "invalid_record_or_location"
+    return {"status": "unverified", "reason": code}
 
 
 def main(argv=None):
@@ -163,8 +199,7 @@ def main(argv=None):
     try:
         result = measure(project, directory, work, event)
     except (ValueError, KeyError, OSError, TypeError, RecursionError) as exc:
-        code = str(exc) if type(exc) is ValueError and re.fullmatch("[a-z_]+", str(exc)) else "invalid_record_or_location"
-        print(json.dumps({"status": "unverified", "reason": code}))
+        print(json.dumps(failure(exc)))
         return 2
     print(json.dumps(result))
     return 0

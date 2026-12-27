@@ -127,3 +127,98 @@ class ReworkTests(unittest.TestCase):
         self.records.chmod(0o755)
         with self.assertRaises(ValueError):
             self.summary()
+
+
+class BackendConnectionTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.project = Path(root.name).resolve() / "project"
+        self.project.mkdir()
+        self.file = self.project / "example.py"
+        self.file.write_text("x = 1\n")
+        self.directory = self.project.parent / "journal"
+        self.options = ["--records-dir", str(self.directory), "--submit", "one"]
+
+    def review(self, *options, files=("example.py",), code=0):
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/backend_check.py"),
+                                 "review", "--current-files", *options, "--", *files],
+                                capture_output=True, cwd=self.project, timeout=10, text=True)
+        self.assertEqual(result.returncode, code, result)
+        return json.loads(result.stdout)
+
+    def prepare(self, *options, status="available", code=0, role="backend"):
+        import backend_check
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        # Exercise actual CLI routing without requiring a private catalog in CI.
+        argv = ["prepare", "--role", role, "--project", str(self.project),
+                "--work", "one", "--records-dir", str(self.directory), *options]
+        with patch.object(backend_check, "prepare", return_value={"status": status}), redirect_stdout(StringIO()) as out:
+            self.assertEqual(backend_check.main(argv), code)
+        return json.loads(out.getvalue())["rework"]
+
+    def test_preparation_and_review_automate_one_round_without_inferring_acceptance(self):
+        self.assertEqual(self.prepare()["phase"], "new")
+        self.assertNotIn("rework", self.review())
+        self.assertFalse(self.directory.exists())
+        first = self.review(*self.options)
+        self.assertEqual(first["rework"]["action"], "submit")
+        path, = self.directory.glob("*.json")
+        original = path.read_bytes()
+        self.assertFalse(self.review(*self.options)["rework"]["recorded"])
+        self.assertEqual(self.prepare(role="verifier")["phase"], "pending")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.prepare("--correction", "omission")["phase"], "active")
+        active = path.read_bytes()
+        self.assertFalse(self.prepare("--correction", "omission")["recorded"])
+        self.assertEqual(self.prepare("--correction", "defect", code=2)["status"], "unverified")
+        self.assertEqual(self.review(*self.options, code=2)["rework"]["reason"], "unchanged_submission")
+        self.assertEqual(path.read_bytes(), active)
+        self.file.write_text("x = 2\n")
+        result = self.review(*self.options, "--time-missing")
+        self.assertEqual(result["rework"]["action"], "resubmit")
+        self.assertEqual(result["rework"]["rounds"], 1)
+        self.assertIsNone(result["rework"]["correction_seconds"])
+        self.assertEqual(result["rework"]["phase"], "pending")
+        self.assertFalse(self.review(*self.options, "--time-missing")["rework"]["recorded"])
+        self.assertEqual(self.review(*self.options, code=2)["rework"]["reason"], "different_time_coverage")
+        self.assertIsNone(rework.measure(self.project, self.directory)["rework_percent"])
+        rework.measure(self.project, self.directory, "one", {"action": "accept"})
+        self.assertEqual(rework.measure(self.project, self.directory)["missing_time"], 1)
+        self.assertEqual(self.review(*self.options, code=2)["rework"]["reason"], "work_closed")
+
+    def test_no_implicit_correction_or_write_on_failed_checks(self):
+        self.assertEqual(self.prepare("--correction", "defect", code=2)["reason"], "unknown_work")
+        self.assertEqual(self.review(*self.options, "--time-missing", code=2)["rework"]["status"], "unverified")
+        self.assertFalse(list(self.directory.glob("*.json")))
+        self.review(*self.options)
+        path, = self.directory.glob("*.json")
+        original = path.read_bytes()
+        self.file.write_text("x = 2\n")
+        self.assertEqual(self.review(*self.options, code=2)["rework"]["reason"], "no_correction_started")
+        self.assertFalse(self.prepare("--correction", "defect", status="incomplete", code=1)["recorded"])
+        (self.project / "notes.md").touch()
+        partial = self.review(*self.options, files=("example.py", "notes.md"), code=1)
+        self.assertFalse(partial["rework"]["recorded"])
+        self.file.write_text("try:\n")
+        self.assertEqual(self.review(*self.options, code=2)["reason"], "python_parse_failed")
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_current_files_scan_is_explicit_and_never_claims_a_diff(self):
+        self.file.write_text("try:\n    call()\nexcept OSError:\n    pass\n")
+        result = self.review(files=("example.py", "./example.py"))
+        self.assertEqual(result["scope"], "current_files")
+        self.assertIsNone(result["base"])
+        self.assertEqual(len(result["files"]), 1)
+        self.assertIsNone(result["files"][0]["added_lines"])
+        self.assertEqual(result["candidates"][0]["rule"], "ignored_exception")
+        self.assertEqual(self.review(files=("missing.py",), code=2)["status"], "unverified")
+        (self.project / "link.py").symlink_to(self.file)
+        self.assertEqual(self.review(files=("link.py",), code=2)["status"], "unverified")
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/backend_check.py"),
+                                 "review", "example.py"], capture_output=True, cwd=self.project,
+                                timeout=10, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)["reason"], "git_baseline_unavailable")

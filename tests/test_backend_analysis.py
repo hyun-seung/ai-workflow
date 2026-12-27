@@ -151,3 +151,77 @@ sys.exit(1)""")
         exe = self.tool("ruff", "print('x' * (2**21+1))")
         result = analysis.analyze(self.project, "ruff:check", exe)
         self.assertEqual(result["reason"], "process_output_limit")
+
+    def test_maven_modules_require_matching_local_parent(self):
+        identity = "<groupId>example</groupId><artifactId>root</artifactId><version>1</version>"
+        self.write("pom.xml", f"""<project>{identity}<modules>
+          <module>service</module><module>independent</module><module>other</module></modules>
+          <build><plugins>
+            <plugin><artifactId>maven-checkstyle-plugin</artifactId></plugin>
+            <plugin><artifactId>maven-pmd-plugin</artifactId><inherited>false</inherited></plugin>
+          </plugins></build></project>""")
+        for name, parent in (("service", identity), ("independent", identity + "<relativePath/>"),
+                             ("other", identity.replace("example", "different"))):
+            (self.project / name).mkdir()
+            self.write(name + "/pom.xml", f"<project><parent>{parent}</parent></project>")
+        report = self.cli()
+        self.assertEqual(report["modules"], {
+            "service": {"maven:checkstyle:check": "pom.xml"}, "independent": {}, "other": {}})
+        self.assertIn("maven:pmd:check", report["candidates"])
+        self.assertEqual(len(report["configuration_sha256"]), 4)
+        exe = self.tool("mvn", """assert os.path.basename(os.getcwd()) == 'service'
+assert '--non-recursive' in sys.argv
+print('--- checkstyle:3.0:check (default-cli) @ service ---')""")
+        run = ("--run", "maven:checkstyle:check", "--executable", str(exe))
+        self.assertEqual(self.cli(*run, "--module", "service")["status"], "command_succeeded")
+        self.assertEqual(self.cli(*run, "--module", "other", expected=2)["reason"], "not_configured")
+
+    def test_nested_modules_and_child_only_configuration(self):
+        self.write("pom.xml", "<project><modules><module>./apps/</module></modules></project>")
+        (self.project / "apps/one").mkdir(parents=True)
+        self.write("apps/pom.xml", "<project><modules><module>one</module></modules></project>")
+        self.write("apps/one/pom.xml", """<project><build><plugins>
+          <plugin><artifactId>spotbugs-maven-plugin</artifactId></plugin>
+          </plugins></build></project>""")
+        report = self.cli()
+        self.assertEqual(report["candidates"], {})
+        self.assertEqual(report["status"], "detected")
+        self.assertEqual(report["modules"]["apps/one"], {"maven:spotbugs:check": "apps/one/pom.xml"})
+
+    def test_gradle_scopes_and_exact_execution(self):
+        self.write("settings.gradle.kts", 'rootProject.name = "fixture"; include(\n ":apps:one", "two",\n)')
+        self.write("build.gradle.kts", """plugins { checkstyle }
+            subprojects { plugins.apply("java"); apply(plugin = "pmd") }
+            allprojects { apply(plugin = "com.github.spotbugs") }""")
+        (self.project / "apps/one").mkdir(parents=True)
+        (self.project / "two").mkdir()
+        self.write("two/build.gradle", "apply plugin: 'com.diffplug.spotless'")
+        report = self.cli()
+        self.assertNotIn("gradle:pmdMain", report["candidates"])
+        self.assertIn("gradle:spotbugsMain", report["candidates"])
+        self.assertNotIn("gradle:checkstyleMain", report["modules"]["two"])
+        self.assertEqual(report["modules"]["two"]["gradle:spotlessCheck"], "two/build.gradle")
+        self.assertIn("gradle:spotbugsTest", report["modules"]["apps/one"])
+        exe = self.tool("gradle", """assert sys.argv[-1] == ':apps:one:pmdMain'
+print('> Task :apps:one:pmdMain')""")
+        run = ("--module", "apps/one", "--run", "gradle:pmdMain", "--executable", str(exe))
+        self.assertEqual(self.cli(*run)["status"], "command_succeeded")
+        self.tool("gradle", "print('> Task :two:pmdMain')")
+        self.assertEqual(self.cli(*run, expected=2)["status"], "execution_unverified")
+        self.tool("gradle", """print('> Task :apps:one:pmdMain')
+open('settings.gradle.kts','a').write('\\n//changed')""")
+        self.assertEqual(self.cli(*run, expected=2)["status"], "configuration_changed")
+
+    def test_modules_reject_escape_links_missing_and_overflow(self):
+        (self.project / "linked").symlink_to(self.project.parent)
+        for name in ("../PRIVATE", "linked", "unknown", "/outside", "${dynamic}"):
+            with self.subTest(name=name):
+                self.write("pom.xml", f"<project><modules><module>{name}</module></modules></project>")
+                self.assertEqual(self.cli(expected=2)["status"], "unverified")
+        self.write("pom.xml", "<project/>")
+        for item in range(65):
+            (self.project / str(item)).mkdir()
+        self.write("settings.gradle", "include " + ",".join(f"'{i}'" for i in range(65)))
+        self.assertEqual(self.cli(expected=2)["reason"], "module_limit")
+        self.write("settings.gradle", "include 'linked'")
+        self.assertEqual(self.cli(expected=2)["reason"], "invalid_module_directory")

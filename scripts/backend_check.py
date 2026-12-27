@@ -1,4 +1,4 @@
-"""Backend preparation, changed-line review and explicit project checks."""
+"""Backend preparation, source review and explicit project checks."""
 from __future__ import annotations
 
 import argparse
@@ -120,21 +120,33 @@ def failure_reason(error, command):
 
 
 def record(findings, name, added, lines, rule):
+    rule, _, reason = rule.partition(":")
     for line in lines:
-        if line in added:
-            findings.append({"file": name, "line": line, "rule": rule})
-            return
+        if line not in added:
+            continue
+        item = {"file": name, "line": line, "rule": rule}
+        if rule == "dynamic_map":
+            declaration, evidence = lines
+            context = {"key_branch": "key_dependency", "key_cast": "key_dependency", "key_read": "key_read",
+                       "mapper_signature": "boundary", "json_annotation": "boundary",
+                       "json_write": "boundary"}.get(reason, "unknown")
+            item.update(context=context, reason=reason, declaration_line=declaration,
+                        evidence_line=evidence if context != "unknown" else None)
+        findings.append(item)
+        return
 
 
-def review(project, base, files):
+def review(project, base, files, *, current_files=False):
     if len(files) > 64:
         raise ValueError("split the review into batches")
-    commit = git(project, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
+    commit = None
+    if not current_files:
+        commit = git(project, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
     checked, omitted, findings, java = [], [], [], []
-    for name in dict.fromkeys(files):
+    for name in dict.fromkeys(str(Path(f)) for f in files):
         path = catalog.safe(project, name)
         if not path.exists():
-            if not git(project, "ls-tree", "-z", commit, "--", name):
+            if current_files or not git(project, "ls-tree", "-z", commit, "--", name):
                 raise ValueError("unknown file")
             omitted.append({"file": name, "reason": "deleted"})
             continue
@@ -149,12 +161,14 @@ def review(project, base, files):
             raise ValueError("file too large")
         if b"\0" in data:
             raise ValueError("binary file")
-        before = baseline(project, commit, name)
+        before = None if current_files else baseline(project, commit, name)
         source = data.decode("utf-8-sig")
-        added = changed_lines(before.decode("utf-8-sig") if before is not None else "", source)
-        checked.append({"file": name, "sha256": hashlib.sha256(data).hexdigest(),
-                        "base_sha256": hashlib.sha256(before).hexdigest() if before is not None else None,
-                        "added_lines": len(added)})
+        added = (range(1, len(source.splitlines()) + 1) if current_files else
+                 changed_lines(before.decode("utf-8-sig") if before is not None else "", source))
+        row = {"file": name, "sha256": hashlib.sha256(data).hexdigest(),
+               "base_sha256": hashlib.sha256(before).hexdigest() if before is not None else None,
+               "added_lines": None if current_files else len(added)}
+        checked.append(row)
         if not added:
             continue
         if path.suffix == ".java":
@@ -172,7 +186,25 @@ def review(project, base, files):
         fileset = sorted((row["file"], row["sha256"]) for row in checked)
         snapshot = hashlib.sha256(json.dumps(fileset, separators=(",", ":")).encode()).hexdigest()
     return {"status": "partial" if omitted else "scanned", "base": commit, "snapshot": snapshot,
+            "scope": "current_files" if current_files else "changed_lines",
             "files": checked, "omitted": omitted, "candidates": findings}
+
+
+def connect_rework(args, result):
+    """Only explicit preparation and final presentation may affect the private journal."""
+    import backend_rework
+
+    if result["status"] not in ("available", "scanned"):
+        return {"recorded": False, "reason": "incomplete_check"}
+    event = None
+    if args.command == "review":
+        event = dict(action="present", snapshot=result["snapshot"], time_missing=args.time_missing)
+    elif args.correction:
+        event = dict(action="start", reason=args.correction)
+    try:
+        return backend_rework.measure(args.project, args.records_dir, args.work, event, from_check=True)
+    except (ValueError, KeyError, OSError, TypeError, RecursionError) as exc:
+        return backend_rework.failure(exc)
 
 
 def main(argv=None):
@@ -181,6 +213,10 @@ def main(argv=None):
     start = commands.add_parser("prepare")
     start.add_argument("--role", choices=("backend", "verifier"), required=True)
     start.add_argument("--project", type=Path, help="also discover project checks without running them")
+    start.add_argument("--work", help="look up an opted-in work key in the private journal")
+    start.add_argument("--records-dir", type=Path)
+    start.add_argument("--correction", choices=("defect", "omission", "recurrence"),
+                       help="start a confirmed user correction after successful preparation")
     start.add_argument("--tag", action="append", default=[],
                        choices=("code-quality", "spring-boot", "api", "debugging", "architecture"))
     prefs = start.add_mutually_exclusive_group()
@@ -188,22 +224,37 @@ def main(argv=None):
     prefs.add_argument("--feedback-excluded", action="store_true")
     end = commands.add_parser("review")
     end.add_argument("--project", type=Path, default=Path.cwd())
-    end.add_argument("--base", default="HEAD")
+    scope = end.add_mutually_exclusive_group()
+    scope.add_argument("--base", default="HEAD")
+    scope.add_argument("--current-files", action="store_true", help="inspect all lines without a Git baseline")
+    end.add_argument("--submit", dest="work", metavar="WORK", help="record this presentation to the user")
+    end.add_argument("--records-dir", type=Path)
+    end.add_argument("--time-missing", action="store_true", help="exclude incomplete correction time")
     end.add_argument("files", nargs="+")
     analysis = commands.add_parser("analyze", help="discover configured checks or run one trusted project task")
     analysis.add_argument("--project", type=Path, default=Path.cwd())
     analysis.add_argument("--run", help="exact candidate ID from discovery")
+    analysis.add_argument("--module", help="exact module path from discovery, for one selected check")
     analysis.add_argument("--executable", type=Path, help="absolute path to an installed gradle, mvn or ruff")
     analysis.add_argument("--show-output", action="store_true", help="send private tool output to stderr")
     args = parser.parse_args(argv)
     if args.command == "analyze":
+        if args.module is not None and not args.run:
+            parser.error("--module requires --run")
         if bool(args.run) != bool(args.executable) or (args.show_output and not args.run):
             parser.error("use --run and --executable together, optionally with --show-output")
-        result = backend_analysis.analyze(args.project, args.run, args.executable, args.show_output)
+        result = backend_analysis.analyze(args.project, args.run, args.executable, args.show_output, module=args.module)
         print(json.dumps(result))
         if result["status"] == "command_failed":
             return 1
         return 0 if result["status"] in ("detected", "not_detected", "command_succeeded") else 2
+    if (args.work is None) != (args.records_dir is None) or (
+            args.work is not None and (not args.work or args.project is None)):
+        parser.error("measurement requires a project, work key and --records-dir")
+    if args.command == "prepare" and args.correction and (not args.work or args.role != "backend"):
+        parser.error("--correction requires backend preparation with --work")
+    if args.command == "review" and args.time_missing and not args.work:
+        parser.error("--time-missing requires --submit")
     try:
         if args.command == "prepare":
             result = prepare(catalog.ROOT, args.role, args.tag,
@@ -213,11 +264,15 @@ def main(argv=None):
                 if result["analysis"]["status"] == "unverified":
                     result["status"] = "incomplete"
         else:
-            result = review(args.project.resolve(strict=True), args.base, args.files)
+            result = review(args.project.resolve(strict=True), args.base, args.files, current_files=args.current_files)
     except (ValueError, TypeError, KeyError, OSError, RecursionError, SyntaxError, subprocess.SubprocessError) as error:
         print(json.dumps({"status": "unverified", "step": args.command, "reason": failure_reason(error, args.command)}))
         return 2
+    if args.work:
+        result["rework"] = connect_rework(args, result)
     print(json.dumps(result, ensure_ascii=False))
+    if result.get("rework", {}).get("status") == "unverified":
+        return 2
     return int(result["status"] in ("incomplete", "partial"))
 
 

@@ -37,8 +37,11 @@ python3 -B "$WORKFLOW_ROOT/local/role-feedback/feedback.py" brief "$PROJECT_ROOT
   대상은 조회하지 않고 `--feedback-excluded`를 쓴다. 검토는 `brief "$PROJECT_ROOT" verifier backend`와
   `--role verifier`를 쓴다. 이미 같은 범위의 유효한 조회 결과가 있으면 재사용한다.
   입력은 역할과 형식만 검사하므로 원본 모듈과 실제 조회 성공을 확인한다. 빈 배열은 해당 선호 없음이다.
+- [재수정 측정](backend-rework.md)을 선택했다면 `prepare`에 `--work`와 `--records-dir`를 함께 준다.
+  사용자 요청에 따른 기존 결함 수정을 실제 시작할 때만 담당 구현자가 `--correction`을 추가한다.
+  검증자는 상태 조회만 한다.
 - `--project`로 원본 모듈의 [정적 분석 후보](backend-analysis.md)를 함께 확인한다.
-  설정 발견과 실제 검사 결과를 구분하고 대상 프로젝트의 필수 검사·실행 방법을 우선한다.
+  루트와 변경 모듈의 검사 후보를 구분하고 대상 프로젝트의 필수 검사·실행 방법을 우선한다.
 - `prepare`가 기존 카탈로그 조회를 겸한다. `code-quality`는 기본이며 빌드에서 Spring Boot를
   확인한 경우만 `--tag spring-boot`를 넣는다. 필요하면 `api`, `architecture`, `debugging` 태그를
   함께 지정한다. `available`은 준비 상태다. [품질 스킬](backend-skill-usage.md)과 해당
@@ -65,12 +68,20 @@ python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" review --project "$PROJECT_
 
 - Python AST와 Java [JDK 구문 분석기](../scripts/BackendReview.java)(JDK 17 이상)가 현재 소스를
   읽어 추가·수정 행에서 종료 분기 뒤 `else`와 예외 무시 후보를 찾는다. Java는 시작 클래스 밖
-  지역 `var`와 `Map<String, Object>`도 확인한다. 프로젝트 빌드와 타입 해석은 수행하지 않는다.
+  지역 `var`와 [동적 Map의 사용 맥락](backend-analysis.md#동적-map-검토-순서)도 확인한다. 프로젝트 빌드와 타입 해석은 수행하지 않는다.
 - `scanned`(종료 0)에서도 `candidates`의 파일·행·규칙을 [제출 전 읽기 점검](backend-review.md)에
   대조한다. 명시 규칙 위반은 수정하고 영향 검사를 다시 한다. 직렬화 경계 등 정당한 예외와
   선택적 권고는 구분한다. 후보 수로 반려하지 않는다. 검토자는 시작 커밋·검사 파일 목록·해시가
   일치하면 결과를 재사용하고 책임·이름·분기 순서와 실제 부수효과를 독립 판단한다.
-- [재수정 측정](backend-rework.md)을 선택했다면 첫 제출과 재제출 시 검사 범위와 `snapshot`을 확인한다.
+- 사용자가 보는 최종본을 제시하는 담당자만 [측정 옵션](backend-rework.md#준비와-제출에-연결)을 붙인다.
+  자체 점검·독립 검토·여러 묶음으로 나눈 검사는 제출로 기록하지 않는다.
+
+### Git 이력이 없는 프로젝트
+
+`review --project "$PROJECT_ROOT" --current-files -- src/Order.java`로 지정한 파일의 모든 행을 검사한다.
+`scope=current_files`, `base=null`, `added_lines=null`이며 변경 행이나 수정 전 상태를 추정하지 않는다.
+`--base`와 함께 쓸 수 없다. Git 조회 실패 시 기본 검사는 계속 실패로 남는다. 프로젝트 소스 문법에 맞는
+JDK가 `PATH`에서 먼저 선택되는지 확인한다. 파일이 여러 묶음이면 결과를 따로 검토한다.
 
 ## 구현 전에 확인할 기준
 
@@ -104,6 +115,11 @@ python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" review --project "$PROJECT_
 “신규 처리 중첩 → 중복이면 먼저 반환 → 중복 시 저장이 없고 신규 시 한 번 저장하는가?”다.
 `review`의 `base`와 파일별 `base_sha256`·`sha256`으로 대조한 버전을 확인한다.
 기준 커밋에 없던 파일의 `base_sha256`은 `null`이다. 해시만으로 수정 이유나 수용을 추정하지 않는다.
+
+[반복 지적 분석](../scripts/feedback_patterns.py)을 연결한 경우 같은 프로젝트·역할·주제에서
+검토한 방향이 같은 지적을 먼저 확인한다. 요청 참조와 수정 사례는 따로 중복을 제거하고
+서로 더하지 않는다. 같은 주제가 다른 프로젝트에도 있으면 각 지침과 예외를 확인한다.
+조건이 일치하면 대상에서 확인할 질문만 선별한다. 원래 사례와 전용 규칙은 옮기지 않는다.
 
 같은 선호의 최근 사례부터 보고 조건이 다를 때만 관련 이력을 확인한다. 기준 변경·철회 시
 이전 사례의 적용을 중단한다. 개인 사례의 저장과 조회는 연결된 비공개 가이드를 따른다.

@@ -224,3 +224,57 @@ class Service {
         result = self.cli("review", "Before.java", "After.java")
         self.assertEqual([(c["file"], c["rule"]) for c in result["candidates"]],
                          [("Before.java", "else_after_exit")] * 2)
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_map_context_separates_keys_from_boundaries_without_source_text(self):
+        (self.root / "Maps.java").write_text("""import org.apache.ibatis.annotations.Mapper;
+@Mapper interface Port {
+    List<Map<String,Object>> rows();
+}
+class Use {
+    Map<String,Object> field;
+    void branch(Map<String,Object> row) {
+        json.writeValueAsBytes(row);
+        if (row.containsKey("SECRET")) return;
+    }
+    void cast(Map<String,Object> row) {
+        String name = (String) (row.get("SECRET"));
+    }
+    void convert(Map<String,Object> row) {
+        String value = (String) convert(row.get("SECRET"));
+    }
+    void output(Map<String,Object> data) { json.writeValueAsString(data); }
+    void other(Map<String,Object> data) { unrelated.get("SECRET"); }
+    void dynamic(Map<String,Object> row) { if (row.get(key) != null) act(); }
+}
+record Body(@com.fasterxml.jackson.annotation.JsonValue Map<String,Object> values) {}
+""")
+        result = self.cli("review", "Maps.java")
+        rows = [r for r in result["candidates"] if r["rule"] == "dynamic_map"]
+        self.assertEqual([(r["context"], r["reason"], r["evidence_line"]) for r in rows], [
+            ("boundary", "mapper_signature", 2), ("unknown", "unknown", None),
+            ("key_dependency", "key_branch", 9), ("key_dependency", "key_cast", 12),
+            ("key_read", "key_read", 15), ("boundary", "json_write", 17),
+            ("unknown", "unknown", None), ("unknown", "unknown", None),
+            ("boundary", "json_annotation", 21)])
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_new_branch_on_unchanged_map_and_ambiguous_names(self):
+        path = self.root / "A.java"
+        path.write_text("""class A {
+    void run(Map<String,Object> row) {
+        act();
+    }
+    void nested() {
+        { Map<String,Object> row = one(); if (row.containsKey("a")) act(); }
+        { Map<String,Object> row = two(); json.writeValueAsString(row); }
+    }
+}""")
+        self.git("add", "A.java")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "base")
+        path.write_text(path.read_text().replace('        act();', '        if (row.get("k") != null) act();'))
+        item, = self.cli("review", "A.java")["candidates"]
+        self.assertEqual((item["declaration_line"], item["line"], item["reason"]), (2, 3, "key_branch"))
+        all_rows = self.cli("review", "--current-files", "A.java")["candidates"]
+        self.assertEqual([r["context"] for r in all_rows], ["key_dependency", "unknown", "unknown"])

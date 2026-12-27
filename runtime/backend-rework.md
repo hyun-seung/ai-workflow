@@ -4,11 +4,34 @@
 실제 제출과 사용자 피드백을 확인해 기록한다. 수정이 없는 작업도 첫 제출부터 포함한다.
 대화를 자동 수집하지 않으며, 사용자 확인을 기다리려고 작업을 멈추거나 추가 답변을 요구하지 않는다.
 
-## 기록 순서
+## 준비와 제출에 연결
 
 대상 프로젝트에서 `WORKFLOW_ROOT`에 공통 checkout 경로, `PROJECT_ROOT`에 대상 저장소 루트,
-`PRIVATE`에 Git 작업 트리 밖의 사용자 전용 디렉터리(0700)를 지정한다. 다음 함수는
-[기록 도구](../scripts/backend_rework.py)를 호출한다. 함수 정의만으로 기록을 만들지 않는다.
+`PRIVATE`에 Git 작업 트리 밖의 사용자 전용 디렉터리(0700)를 지정한다. [백엔드 검사](backend-quality.md#개발-전-준비와-제출-전-변경분-검사)에
+아래 옵션을 더한다. 예시의 `work-01`은 같은 프로젝트에서 재사용하는 비공개 작업 키다.
+
+| 시점 | 기존 명령에 추가할 옵션 | 결과 |
+| --- | --- | --- |
+| 구현·검토 준비 | `prepare`에 `--work work-01 --records-dir "$PRIVATE"` | 새 작업은 `new`. 기존 작업은 현재 상태만 조회 |
+| 실제 사용자 수정 시작 | 위 개발자 준비 명령에 `--correction omission` 추가 | `active`로 전환하며 시간 측정 시작 |
+| 첫 제출 또는 재제출 | `review`에 `--submit work-01 --records-dir "$PRIVATE"` 추가 | 검사한 해시를 직접 연결하고 `pending`으로 전환 |
+
+일반 검사에는 제출 옵션을 넣지 않는다. 예를 들어 다음 명령은 사용자에게 제시할 파일의 검토를
+마친 뒤 실행한다. Git 이력이 없으면 [전체 행 검사](backend-quality.md#git-이력이-없는-프로젝트)를 명시한다.
+
+```sh
+python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" review --project "$PROJECT_ROOT" \
+  --submit work-01 --records-dir "$PRIVATE" -- src/Order.java tests/OrderTest.java
+```
+
+`rework.action`은 `start`, `submit`, `resubmit` 중 실제 기록한 동작이다. 같은 시작이나 제출을 곧바로
+반복하면 `recorded=false`로 유지한다. 수정 시작 없이 바뀐 해시를 제출하거나 수정 중 직전과 같은
+해시를 내면 기록을 거부한다. 검사 누락이나 실패 시 쓰지 않는다. 검사 후 기록에 실패하면
+검사 결과를 보존하고 `rework.status=unverified`와 종료 코드 2를 반환한다.
+
+## 중단과 수용
+
+[기록 도구](../scripts/backend_rework.py)의 명령을 다음 함수로 줄여 쓴다.
 
 ```sh
 backend_rework() {
@@ -16,21 +39,10 @@ backend_rework() {
 }
 ```
 
-아래 예시의 `work-01`은 비공개 작업 키다. 각 명령은 해당 시점에만 실행한다.
-
-| 시점 | 명령 | 확인할 상태 |
-| --- | --- | --- |
-| 첫 결과를 사용자에게 제시 | `backend_rework submit work-01 --snapshot "$FIRST"` | `pending` |
-| 같은 작업의 후속 요청 확인 | `backend_rework status work-01` | 현재 상태와 수정 횟수 |
-| 누락된 요구를 수정하기 시작 | `backend_rework start work-01 --reason omission` | `active` |
-| 수정본을 다시 제시 | `backend_rework resubmit work-01 --snapshot "$REVISED"` | `pending` |
-| 사용자가 원래 기준으로 명시적 수용 | `backend_rework accept work-01` | `accepted` |
-
-수정 없이 수용하면 첫 제출에서 바로 확정한다. 침묵·테스트 성공·푸시로 수용을 추정하지 않는다.
-확정된 작업은 닫히며 이후 별도 요청은 새 작업으로 구분한다.
-
-- 첫 결과를 사용자에게 제시할 때 [변경분 검사](backend-quality.md#제출하기-전에)의 `snapshot`을
-  `FIRST`로 기록한다. 검사한 경로와 현재 내용의 해시이므로 대상 파일을 빠뜨리지 않는다.
+- 사용자가 원래 기준으로 명시적으로 수용하면 `backend_rework accept work-01`로 확정한다.
+  수정 없이 첫 제출에서 확정할 수도 있다. 침묵·테스트 성공·푸시로 수용을 추정하지 않는다.
+  확정된 작업은 닫히며 이후 별도 요청은 새 작업으로 구분한다.
+- 검사한 파일 집합과 현재 내용이 `snapshot`을 결정한다. 같은 범위의 파일을 빠뜨리지 않는다.
   누락·부분 검사·여러 묶음은 단일 제출로 기록하지 않는다. 검토 후보가 없어도 통과를 증명하지 않는다.
 - 후속 요청은 `status work-01`로 기존 상태부터 확인한다. 원래 계약 위반은 `defect`, 요구 누락은
   `omission`, 이미 합의한 지적의 재발은 `recurrence`로 수정 시작 때 기록한다. 한 회차에 주된 이유 하나만 택한다.
@@ -39,8 +51,7 @@ backend_rework() {
   `criteria_change`, `preference`로 구분한다. 범위가 달라진 작업은 별도 키로 시작한다.
   원래 결과를 사용자가 확인하지 않았다면 미확인으로 둔다.
 - 다른 작업이나 응답 대기로 중단하면 `pause work-01`, 재개하면 `resume work-01`을 쓴다.
-  같은 범위의 코드를 다시 검사해 바뀐 `snapshot`을 `REVISED`로 넣는다. 구간을 놓쳤다면
-  `resubmit`에 `--time-missing`을 붙인다. 추가 수정은 같은 키로 시작과 재제출을 반복한다.
+  구간을 놓쳤다면 재제출용 `review`에 `--time-missing`을 붙인다. 추가 수정은 같은 키로 시작과 재제출을 반복한다.
 
 ## 해석과 보관
 
@@ -55,4 +66,4 @@ backend_rework() {
 
 도구는 프로젝트 절대 경로와 작업 키를 각각 해시로 저장하고, 제출 해시·분류·UTC 시각을 로컬에 보관한다.
 경로나 대화 원문을 키로 쓰지 않는다. 해시만으로 키를 되찾을 수 없으므로 기존 비공개 작업 ID를
-재사용한다. 같은 키의 중복 제출, 직전과 같은 해시의 재제출, 시각 역전은 거부한다.
+재사용한다. 직접 기록하는 기존 `submit`·`start`·`resubmit`도 유지한다. 두 방식으로 같은 사건을 중복 기록하지 않는다.

@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- [Track backend rework after first submission](runtime/backend-rework.md) locally. Report confirmed tasks, correction rounds and time coverage separately.
+- [Discover checks per Maven and Gradle module](runtime/backend-analysis.md) and run a selected module explicitly. Show source evidence for Java dynamic Map review candidates.
+- [Group reviewed feedback](scripts/feedback_patterns.py) by role and topic. Flag repeated requests and differing guidance for review without broadening project scope.
+- [Track backend rework](runtime/backend-rework.md) during preparation and final submission with a private work key. Explicitly review whole files when Git history is unavailable. Keep user acceptance separate.
 - [Discover existing backend checks](runtime/backend-analysis.md) and explicitly run one Gradle, Maven or Ruff check. Report skipped Java tasks separately from successful runs.
 - Include the baseline file hash in backend reviews so private correction examples can be checked against both source versions.
 - [Check backend preparation and changed lines](runtime/backend-quality.md#개발-전-준비와-제출-전-변경분-검사) with the existing skill catalog, optional private feedback and advisory Java/Python syntax checks.
