@@ -1,4 +1,4 @@
-"""Read-only preparation and changed-line review for backend work."""
+"""Backend preparation, changed-line review and explicit project checks."""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import backend_analysis
 import skill_catalog as catalog
 
 REQUIRED = {"code-quality": "clean-code", "spring-boot": "spring-boot"}
@@ -66,7 +67,7 @@ def git(project, *args):
 def baseline(project, commit, name):
     entry = git(project, "ls-tree", "-z", commit, "--", name)
     if not entry:
-        return b""
+        return None
     mode, kind, oid = entry.split(b"\t", 1)[0].decode("ascii").split()
     if kind != "blob" or mode not in ("100644", "100755"):
         raise ValueError("unsupported base file")
@@ -150,8 +151,10 @@ def review(project, base, files):
             raise ValueError("binary file")
         before = baseline(project, commit, name)
         source = data.decode("utf-8-sig")
-        added = changed_lines(before.decode("utf-8-sig"), source)
-        checked.append({"file": name, "sha256": hashlib.sha256(data).hexdigest(), "added_lines": len(added)})
+        added = changed_lines(before.decode("utf-8-sig") if before is not None else "", source)
+        checked.append({"file": name, "sha256": hashlib.sha256(data).hexdigest(),
+                        "base_sha256": hashlib.sha256(before).hexdigest() if before is not None else None,
+                        "added_lines": len(added)})
         if not added:
             continue
         if path.suffix == ".java":
@@ -172,6 +175,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("prepare")
     start.add_argument("--role", choices=("backend", "verifier"), required=True)
+    start.add_argument("--project", type=Path, help="also discover project checks without running them")
     start.add_argument("--tag", action="append", default=[],
                        choices=("code-quality", "spring-boot", "api", "debugging", "architecture"))
     prefs = start.add_mutually_exclusive_group()
@@ -181,11 +185,28 @@ def main(argv=None):
     end.add_argument("--project", type=Path, default=Path.cwd())
     end.add_argument("--base", default="HEAD")
     end.add_argument("files", nargs="+")
+    analysis = commands.add_parser("analyze", help="discover configured checks or run one trusted project task")
+    analysis.add_argument("--project", type=Path, default=Path.cwd())
+    analysis.add_argument("--run", help="exact candidate ID from discovery")
+    analysis.add_argument("--executable", type=Path, help="absolute path to an installed gradle, mvn or ruff")
+    analysis.add_argument("--show-output", action="store_true", help="send private tool output to stderr")
     args = parser.parse_args(argv)
+    if args.command == "analyze":
+        if bool(args.run) != bool(args.executable) or (args.show_output and not args.run):
+            parser.error("use --run and --executable together, optionally with --show-output")
+        result = backend_analysis.analyze(args.project, args.run, args.executable, args.show_output)
+        print(json.dumps(result))
+        if result["status"] == "command_failed":
+            return 1
+        return 0 if result["status"] in ("detected", "not_detected", "command_succeeded") else 2
     try:
         if args.command == "prepare":
             result = prepare(catalog.ROOT, args.role, args.tag,
                              sys.stdin.buffer if args.feedback_stdin else None, args.feedback_excluded)
+            if args.project is not None:
+                result["analysis"] = backend_analysis.analyze(args.project)
+                if result["analysis"]["status"] == "unverified":
+                    result["status"] = "incomplete"
         else:
             result = review(args.project.resolve(strict=True), args.base, args.files)
     except (ValueError, TypeError, KeyError, OSError, RecursionError, SyntaxError, subprocess.SubprocessError) as error:

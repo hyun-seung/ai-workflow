@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Discover existing backend checks](runtime/backend-analysis.md) and explicitly run one Gradle, Maven or Ruff check. Report skipped Java tasks separately from successful runs.
+- Include the baseline file hash in backend reviews so private correction examples can be checked against both source versions.
 - [Check backend preparation and changed lines](runtime/backend-quality.md#개발-전-준비와-제출-전-변경분-검사) with the existing skill catalog, optional private feedback and advisory Java/Python syntax checks.
 - [Keep Stop diagnostics in 128-call segments](runtime/completion-hook.md#128건-단위로-기록-보존) for up to 4,096 calls. Inspect the latest segment by default or use `inspect --segment 1` for the original history.
 - Reduce Python-level scanning of long text during native JSON depth checks. Keep the existing nesting limit, escape handling and full JSON validation.

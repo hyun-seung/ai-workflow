@@ -6,13 +6,12 @@ import json
 import os
 from pathlib import Path
 import re
-import selectors
-import signal
 import stat
 import subprocess
 import tempfile
-import time
 from urllib.parse import unquote, urlsplit
+
+import check_process
 
 MAX_BYTES = 2 * 1024 * 1024
 VERSIONS = {'lychee': 'lychee 0.24.2', 'vale': 'vale version 3.27.0'}
@@ -141,37 +140,7 @@ def process(argv, cwd, timeout=10):
     """No shell, inherited credentials/config or PATH lookup; bounded combined output."""
     env = {'HOME': str(cwd), 'XDG_CONFIG_HOME': str(cwd), 'XDG_CACHE_HOME': str(cwd),
            'PATH': '', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'TMPDIR': str(cwd)}
-    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    output = {p.stdout: bytearray(), p.stderr: bytearray()}
-    selector = selectors.DefaultSelector()
-    for stream in output:
-        selector.register(stream, selectors.EVENT_READ)
-    deadline = time.monotonic() + timeout
-    try:
-        while selector.get_map():
-            if time.monotonic() >= deadline:
-                raise ValueError('process_timeout')
-            for key, _ in selector.select(min(.05, max(0, deadline - time.monotonic()))):
-                chunk = os.read(key.fileobj.fileno(), 65536)
-                if chunk:
-                    output[key.fileobj].extend(chunk)
-                    if sum(map(len, output.values())) > MAX_BYTES:
-                        raise ValueError('process_output_limit')
-                else:
-                    selector.unregister(key.fileobj)
-        p.wait(timeout=max(.001, deadline - time.monotonic()))
-        return p.returncode, bytes(output[p.stdout]), bytes(output[p.stderr])
-    finally:
-        # The parent may have exited while descendants still hold output pipes.
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        p.wait()
-        selector.close()
-        p.stdout.close()
-        p.stderr.close()
+    return check_process.run(argv, cwd, env=env, timeout=timeout, max_bytes=MAX_BYTES)
 
 
 def binary(tool):

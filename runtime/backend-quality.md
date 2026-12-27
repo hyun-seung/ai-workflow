@@ -30,13 +30,15 @@
 
 ```sh
 python3 -B "$WORKFLOW_ROOT/local/role-feedback/feedback.py" brief "$PROJECT_ROOT" backend |
-  python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" prepare --role backend --tag spring-boot --feedback-stdin
+  python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" prepare --role backend --project "$PROJECT_ROOT" --tag spring-boot --feedback-stdin
 ```
 
 - 공통 checkout에 개인 연결이 없으면 첫 명령과 파이프, `--feedback-stdin`을 뺀다. 조회 제외
   대상은 조회하지 않고 `--feedback-excluded`를 쓴다. 검토는 `brief "$PROJECT_ROOT" verifier backend`와
   `--role verifier`를 쓴다. 이미 같은 범위의 유효한 조회 결과가 있으면 재사용한다.
   입력은 역할과 형식만 검사하므로 원본 모듈과 실제 조회 성공을 확인한다. 빈 배열은 해당 선호 없음이다.
+- `--project`로 원본 모듈의 [정적 분석 후보](backend-analysis.md)를 함께 확인한다.
+  설정 발견과 실제 검사 결과를 구분하고 대상 프로젝트의 필수 검사·실행 방법을 우선한다.
 - `prepare`가 기존 카탈로그 조회를 겸한다. `code-quality`는 기본이며 빌드에서 Spring Boot를
   확인한 경우만 `--tag spring-boot`를 넣는다. 필요하면 `api`, `architecture`, `debugging` 태그를
   함께 지정한다. `available`은 준비 상태다. [품질 스킬](backend-skill-usage.md)과 해당
@@ -47,6 +49,9 @@ python3 -B "$WORKFLOW_ROOT/local/role-feedback/feedback.py" brief "$PROJECT_ROOT
   적용했다고 보고하지 말고 프로젝트 지침에 따라 확인 가능한 작업을 계속한다.
 
 ### 제출하기 전에
+
+[프로젝트 검사](backend-analysis.md) 중 영향받는 항목을 실행하거나 유효한 기존 결과를 확인한다.
+아래 변경 행 검사로 빌드·정적 분석·동작 검사를 대체하지 않는다.
 
 ```sh
 python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" review --project "$PROJECT_ROOT" --base HEAD -- src/Order.java tests/OrderTest.java
@@ -92,6 +97,16 @@ python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" review --project "$PROJECT_
 분리한 이력이 있다면 “응답 필드 매핑을 읽지 않고도 승인 조건과 저장 시점이 보이는가?”를 확인한다.
 비슷한 메서드를 여러 개 작성할 때는 첫 메서드에서 대조한 뒤 나머지에 적용한다. 사례 전체나
 프로젝트 고유의 업무 정책·문법·파일 배치까지 공통 규칙으로 삼지 않는다.
+
+개인 사례를 관리한다면 사용자 지적과 같은 파일의 전후 코드를 직접 대조한 뒤, 바꾼 이유가
+드러나는 `before`·`after`와 보존할 동작을 묻는 `check`만 짧게 남긴다. 예를 들어
+“신규 처리 중첩 → 중복이면 먼저 반환 → 중복 시 저장이 없고 신규 시 한 번 저장하는가?”다.
+`review`의 `base`와 파일별 `base_sha256`·`sha256`으로 대조한 버전을 확인한다.
+기준 커밋에 없던 파일의 `base_sha256`은 `null`이다. 해시만으로 수정 이유나 수용을 추정하지 않는다.
+
+같은 선호의 최근 사례부터 보고 조건이 다를 때만 관련 이력을 확인한다. 기준 변경·철회 시
+이전 사례의 적용을 중단한다. 개인 사례의 저장과 조회는 연결된 비공개 가이드를 따른다.
+공통 검사는 사례를 자동 등록하거나 개인 기록을 전송하지 않는다.
 
 ## 구현·자체 점검
 

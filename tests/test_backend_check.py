@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -121,6 +122,7 @@ class ReviewTests(unittest.TestCase):
         result = self.cli("review", "old.py", "new file.py")
         self.assertEqual(result["candidates"], [{"file":"new file.py","line":5,"rule":"else_after_exit"}])
         self.assertEqual(result["files"][0]["added_lines"], 1)
+        self.assertIsNone(result["files"][1]["base_sha256"])
         self.assertEqual(before, self.git("status", "--porcelain"))
 
     def test_unstaged_new_swallowed_exception(self):
@@ -129,12 +131,24 @@ class ReviewTests(unittest.TestCase):
                          [{"file":"old.py", "line":8, "rule":"ignored_exception"}])
 
     def test_review_after_commit_uses_specified_base(self):
+        before = self.old.read_bytes()
         self.old.write_text(self.old.read_text() + "try:\n    send()\nexcept TimeoutError:\n    pass\n")
         self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "-qam", "candidate")
         self.assertEqual(self.cli("review", "old.py")["candidates"], [])
         result = self.cli("review", "--base", "HEAD^", "--", "old.py")
+        self.assertEqual(result["files"][0]["base_sha256"], hashlib.sha256(before).hexdigest())
+        self.assertEqual(result["files"][0]["sha256"], hashlib.sha256(self.old.read_bytes()).hexdigest())
         self.assertEqual([c["line"] for c in result["candidates"]], [8])
+
+    def test_empty_baseline_is_distinct_from_a_new_file(self):
+        self.old.write_bytes(b"")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qam", "empty file")
+        self.old.write_bytes(b"answer = 1\r\n")
+        entry = self.cli("review", "old.py")["files"][0]
+        self.assertEqual(entry["base_sha256"], hashlib.sha256(b"").hexdigest())
+        self.assertEqual(entry["sha256"], hashlib.sha256(b"answer = 1\r\n").hexdigest())
 
     def test_no_false_clean_for_unreadable_scope(self):
         (self.root / "link.py").symlink_to(self.old)
