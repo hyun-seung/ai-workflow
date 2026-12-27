@@ -166,7 +166,12 @@ def review(project, base, files):
         for index, lines, rule in java_candidates([source for _, source, _ in java]):
             name, _, added = java[index]
             record(findings, name, added, lines, rule)
-    return {"status": "partial" if omitted else "scanned", "base": commit,
+    # Bind a submission to the reviewed file set, independently of order and Git base.
+    snapshot = None
+    if checked and not omitted:
+        fileset = sorted((row["file"], row["sha256"]) for row in checked)
+        snapshot = hashlib.sha256(json.dumps(fileset, separators=(",", ":")).encode()).hexdigest()
+    return {"status": "partial" if omitted else "scanned", "base": commit, "snapshot": snapshot,
             "files": checked, "omitted": omitted, "candidates": findings}
 
 

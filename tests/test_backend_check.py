@@ -113,6 +113,21 @@ class ReviewTests(unittest.TestCase):
         self.assertNotIn(b"SECRET", result.stdout + result.stderr)
         return json.loads(result.stdout)
 
+    def test_snapshot_identifies_the_complete_set_and_current_contents(self):
+        new = self.root / "new.py"
+        new.write_text("x = 1\n")
+        def snapshot(*files):
+            return checks.review(self.root, "HEAD", files)["snapshot"]
+
+        first = snapshot("new.py", "old.py")
+        self.assertRegex(first, "^[0-9a-f]{64}$")
+        self.assertEqual(first, snapshot("old.py", "new.py", "new.py"))
+        self.assertNotEqual(first, snapshot("new.py"))
+        new.write_text("x = 2\n")
+        self.assertNotEqual(first, snapshot("old.py", "new.py"))
+        self.old.unlink()
+        self.assertIsNone(snapshot("old.py", "new.py"))
+
     def test_changed_staged_and_new_only(self):
         self.old.write_text(self.old.read_text() + "x = 1\n")
         self.git("add", "old.py")

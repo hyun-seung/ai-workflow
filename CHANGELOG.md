@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [Track backend rework after first submission](runtime/backend-rework.md) locally. Report confirmed tasks, correction rounds and time coverage separately.
 - [Discover existing backend checks](runtime/backend-analysis.md) and explicitly run one Gradle, Maven or Ruff check. Report skipped Java tasks separately from successful runs.
 - Include the baseline file hash in backend reviews so private correction examples can be checked against both source versions.
 - [Check backend preparation and changed lines](runtime/backend-quality.md#개발-전-준비와-제출-전-변경분-검사) with the existing skill catalog, optional private feedback and advisory Java/Python syntax checks.
