@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [Keep Stop diagnostics in 128-call segments](runtime/completion-hook.md#128건-단위로-기록-보존) for up to 4,096 calls. Inspect the latest segment by default or use `inspect --segment 1` for the original history.
 - Reduce Python-level scanning of long text during native JSON depth checks. Keep the existing nesting limit, escape handling and full JSON validation.
 - [Opt a coordinator session into local SQLite storage](runtime/request-measurement.md#승인-검토-귀속과-턴-자동-저장) for closed turns and their measured approval reviews. Use `status` to check the first save path without retrying collection. Replays preserve prior measurements and worker traces stay separate.
 - [Preview up to four native turns](runtime/request-measurement.md#조율자와-추가-대화-턴의-사용량-빠른-확인) from one coordinator session in a single scan. Show missing measurements separately and leave approval-review usage unverified.

@@ -184,14 +184,28 @@ class CompletionDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.journal.exists())
         self.assertEqual(self.inspect()['status'], 'unknown')
 
-    def test_cap_preserves_every_old_invocation_and_never_prevents_collection(self):
+    def test_rollover_preserves_every_old_invocation_and_never_prevents_collection(self):
         for _ in range(diagnostic.MAX_INVOCATIONS): diagnostic.Observation(self.config)
         prior = self.journal.read_bytes()
         self.assertEqual(self.cli(), {})
         self.assertEqual(self.journal.read_bytes(), prior)
-        self.assertTrue(self.inspect()['capacity_reached'])
+        result = self.inspect()
+        self.assertFalse(result['capacity_reached'])
+        self.assertEqual((result['segment'], result['segments'], result['total_invocations']), (2, 2, 129))
+        self.assertEqual(result['attention_segments'], [1])
+        self.assertEqual(len(result['invocations']), 1)
+        self.assertEqual(result['invocations'][0]['records'][-1]['outcome'], 'collected')
+        second = self.journal.parent / 'events-v2-0002.jsonl'
+        self.assertEqual(stat.S_IMODE(second.stat().st_mode), 0o600)
         self.assertLessEqual(len(prior), diagnostic.MAX_APPEND_BYTES)
-        self.assertLessEqual(len(list(self.journal.parent.iterdir())), 2)
+        self.assertLessEqual(len(list(self.journal.parent.iterdir())), 3)
+        snapshot = {p: p.read_bytes() for p in self.journal.parent.iterdir()}
+        command = [sys.executable, '-B', diagnostic.__file__, '--config', str(self.config_path),
+                   'inspect', '--segment', '1']
+        report = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(report.returncode, 1)
+        self.assertEqual(len(json.loads(report.stdout)['invocations']), 128)
+        self.assertEqual(snapshot, {p: p.read_bytes() for p in self.journal.parent.iterdir()})
 
     def test_explicit_ignore_is_fixed_payload_outcome_without_source_or_receipt(self):
         self.config['ignored_session_ids']=['session_example'];self.save(self.config_path,self.config)
@@ -431,6 +445,17 @@ class CompletionDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.legacy.read_bytes(), legacy)
         self.assertEqual(self.journal.read_bytes(), raw)
 
+    def test_inflight_id_reappearing_only_in_legacy_is_not_continued(self):
+        observer = diagnostic.Observation(self.config)
+        self.save(self.legacy, self.stored())
+        self.write_events(b'')
+        prior = self.legacy.read_bytes()
+        observer.phase('payload')
+        self.assertFalse(observer.enabled)
+        self.assertEqual(self.legacy.read_bytes(), prior)
+        self.assertEqual(self.journal.read_bytes(), b'')
+        self.assertEqual(self.inspect()['invocations'][0]['state'], 'incomplete')
+
     def test_every_proper_frame_prefix_is_incomplete_and_committed_prefix_is_intact(self):
         observer = diagnostic.Observation(self.config)
         committed = self.journal.read_bytes()
@@ -492,20 +517,113 @@ class CompletionDiagnosticsTests(unittest.TestCase):
         self.save(self.legacy, self.legacy_model()); self.legacy.chmod(0o644)
         self.assertEqual(self.inspect()['status'], 'attention_required')
 
-    def test_global_capacity_includes_legacy_and_allows_admitted_v2_to_finish(self):
+    def test_rollover_includes_legacy_and_allows_admitted_v2_to_finish(self):
         before = self.create_legacy(diagnostic.MAX_INVOCATIONS - 1)
         active = diagnostic.Observation(self.config); prefix = self.journal.read_bytes()
-        self.assertTrue(self.inspect()['capacity_reached'])
-        diagnostic.Observation(self.config)
+        self.assertFalse(self.inspect()['capacity_reached'])
+        next_call = diagnostic.Observation(self.config)
+        self.assertEqual((active.segment, next_call.segment), (1, 2))
+        second = self.journal.parent / 'events-v2-0002.jsonl'
+        first_entry = second.read_bytes()
         self.assertEqual(self.journal.read_bytes(), prefix)
         active.phase('payload'); active.bind_event(dict(session_id='example', turn_id='example_turn'))
         active.finish(result=dict(status='ignored', reason='different_project'))
         self.assertTrue(self.journal.read_bytes().startswith(prefix))
         self.assertEqual(self.legacy.read_bytes(), before)
-        self.assertEqual(len(self.inspect()['invocations']), diagnostic.MAX_INVOCATIONS)
+        self.assertEqual(second.read_bytes(), first_entry)
+        old = diagnostic.inspect(self.config, 1)['invocations']
+        self.assertEqual(len(old), diagnostic.MAX_INVOCATIONS)
+        self.assertEqual((old[-1]['id'], old[-1]['state']), (active.id, 'final'))
         full = self.journal.read_bytes()
         self.assertEqual(self.cli(), {})
         self.assertEqual(self.journal.read_bytes(), full)
+        self.assertTrue(second.read_bytes().startswith(first_entry))
+        self.assertEqual(self.inspect()['total_invocations'], 130)
+
+    def test_gap_or_duplicate_never_hides_bad_history_or_mutates_it(self):
+        self.create_legacy(diagnostic.MAX_INVOCATIONS, final=True)
+        self.write_events(b'')
+        entry = self.legacy_model()['invocations'][0]['records'][0]
+        frame = diagnostic.encode_event('e' * 32, 0, entry)
+        second = self.journal.parent / 'events-v2-0002.jsonl'
+        third = self.journal.parent / 'events-v2-0003.jsonl'
+        for name, content in [(third, frame), (second, frame[:-1]),
+                              (second, diagnostic.encode_event('0'*32, 0, entry))]:
+            with self.subTest(name=name.name, size=len(content)):
+                name.write_bytes(content); name.chmod(0o600)
+                before = {p: p.read_bytes() for p in self.journal.parent.iterdir() if p.name != 'writer.lock'}
+                self.assertEqual(self.inspect()['status'], 'attention_required')
+                self.assertEqual(diagnostic.inspect(self.config, 1)['invocations'], [])
+                self.assertFalse(diagnostic.Observation(self.config).enabled)
+                self.assertEqual(before, {p: p.read_bytes() for p in self.journal.parent.iterdir()
+                                          if p.name != 'writer.lock'})
+                name.unlink()
+        second.write_bytes(frame); second.chmod(0o600)
+        third.write_bytes(frame); third.chmod(0o600)
+        self.assertEqual(self.inspect()['invocations'], [])
+        self.assertFalse(diagnostic.Observation(self.config).enabled)
+
+    def test_unsafe_segment_blocks_append_without_following_target(self):
+        self.create_legacy(diagnostic.MAX_INVOCATIONS)
+        self.write_events(b'')
+        target = self.private/'secret'
+        target.write_bytes(b'PRIVATE')
+        target.chmod(0o600)
+        (self.journal.parent/'events-v2-0002.jsonl').symlink_to(target)
+        self.assertEqual(self.cli(), {})
+        self.assertEqual(target.read_bytes(), b'PRIVATE')
+        self.assertNotIn('PRIVATE', json.dumps(self.inspect()))
+        self.assertEqual(self.inspect()['status'], 'attention_required')
+
+    def test_older_segment_changes_are_revalidated_before_later_phase(self):
+        self.create_legacy(diagnostic.MAX_INVOCATIONS, final=True)
+        self.write_events(b'')
+        entry = self.legacy_model()['invocations'][0]['records'][0]
+        second = self.journal.parent / diagnostic.segment_name(2)
+        raw = b''.join(diagnostic.encode_event(f'{1000+i:032x}', 0, entry)
+                       for i in range(diagnostic.MAX_INVOCATIONS))
+        second.write_bytes(raw); second.chmod(0o600)
+        active = diagnostic.Observation(self.config)
+        self.assertEqual(active.segment, 3)
+        active.phase('payload')
+        third = self.journal.parent / diagnostic.segment_name(3)
+        prior = third.read_bytes()
+        # Same size and valid frames, but the third segment's ID now overlaps.
+        second.write_bytes(diagnostic.encode_event(active.id, 0, entry) + raw.split(b'\n', 1)[1])
+        self.assertEqual(second.stat().st_size, len(raw))
+        active.finish(error=ValueError('synthetic'))
+        self.assertEqual(third.read_bytes(), prior)
+        self.assertEqual(self.inspect()['invocations'], [])
+
+    def test_invalid_segment_cli_does_not_echo_input_or_create_files(self):
+        for value in ('PRIVATE_INPUT', '0', str(diagnostic.MAX_SEGMENTS + 1)):
+            result = subprocess.run([sys.executable, '-B', diagnostic.__file__, '--config',
+                                     str(self.config_path), 'inspect', '--segment', value],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn('PRIVATE_INPUT', result.stdout + result.stderr)
+            self.assertFalse(self.journal.parent.exists())
+
+    def test_final_capacity_bounded_and_last_admitted_call_can_finish(self):
+        entry = self.legacy_model()['invocations'][0]['records'][0]
+        self.write_events(b'')
+        for n in range(1, diagnostic.MAX_SEGMENTS + 1):
+            path = self.journal.parent / diagnostic.segment_name(n)
+            count = diagnostic.MAX_INVOCATIONS - int(n == diagnostic.MAX_SEGMENTS)
+            path.write_bytes(b''.join(diagnostic.encode_event(f'{n*1000+i:032x}', 0, entry)
+                                      for i in range(count)))
+            path.chmod(0o600)
+        last = diagnostic.Observation(self.config)
+        self.assertTrue(last.enabled)
+        self.assertTrue(self.inspect()['capacity_reached'])
+        self.assertEqual(self.inspect()['total_invocations'], 4096)
+        before = path.read_bytes()
+        self.assertEqual(self.cli(), {})
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(len(list(path.parent.iterdir())), diagnostic.MAX_SEGMENTS + 1)
+        last.finish(error=ValueError('synthetic'))
+        self.assertEqual(self.terminal()['outcome'], 'error')
+        self.assertTrue(path.read_bytes().startswith(before))
 
     def test_combined_over_capacity_and_old_residue_require_attention(self):
         before = self.create_legacy(diagnostic.MAX_INVOCATIONS)

@@ -72,29 +72,41 @@ hook 정의에는 실행 명령·비공개 config 경로·비동기/제한 시�
 
 ## 영수증 이전의 호출 관찰
 
-업데이트된 스크립트의 **앞으로 발생하는 정상 hook CLI 호출**은 기존 v1 config를 모두 검증한 뒤, stdin 읽기·해석과 원본·등록 검사 전에 비공개 `directory/invocations/events-v2.jsonl`에 진입을 추가한다. 기존 `observations.json`은 읽기 전용으로 보존한다. 새 config 필드나 설치·신뢰 변경은 필요하지 않으며 생성되는 hook 정의·command·async·timeout은 그대로다. import, `--help`, `--print-hook`, 직접 `collect()` API 및 복구 도구의 재처리는 호출 관찰을 만들지 않는다. config 검사는 디렉터리를 생성하지 않는다.
+정상 hook CLI 호출은 v1 config를 검증한 뒤, stdin 읽기·해석과 원본·등록 검사 전에 비공개 `directory/invocations/`의 현재 구간에 진입을 기록한다. 기존 `observations.json`은 읽기 전용으로 보존한다. 새 config 필드나 설치·신뢰 변경은 필요하지 않으며 생성되는 hook 정의·command·async·timeout은 그대로다. import, `--help`, `--print-hook`, 직접 `collect()` API 및 복구 도구의 재처리는 호출 관찰을 만들지 않는다. config 검사는 디렉터리를 생성하지 않는다.
 
 관찰은 `entry → payload → source → registration → collection`의 각 첫 진입과 마지막 outcome을 기록한다. 기존의 유한 재시도는 반복 단계 기록을 추가하지 않고, 오류 outcome에는 마지막으로 시도한 단계를 남긴다. outcome은 `started/collected/ignored/pending/error`, category는 `none/input/source/registration/collection/internal`이다. reason은 코드에 열거된 고정 집합만 허용하며 알 수 없는 오류는 `unknown`이다. JSON 해석·깊이·크기, 원본 identity/크기, 등록 ledger 오류 등 영수증 이전 실패를 구분한다. 마지막 `started`만 있으면 `incomplete`이며 현재 실행 중인지, 중단됐는지, 관찰 저장이 실패했는지는 확정하지 않는다. `pending`은 호출 처리는 돌아왔지만 측정 수집은 미완료라는 뜻이다.
 
 `source` 단계에서는 `FileNotFoundError/NotADirectoryError`를 `source_unavailable`, `PermissionError`를 `source_access_denied`, `IsADirectoryError` 또는 정확한 `session_not_regular_file`을 `source_not_regular`로 분류한다. 기존 파서의 고정 코드 `unsupported_assignment_header/ambiguous_assignment_header`는 `source_assignment_rejected`, `multiple_session_meta/duplicate_json_key/nonfinite_json`은 `source_parser_rejected`다. 예외의 경로·메시지 일부를 추출하지 않으며 동적 줄 번호가 붙은 코드와 미등록 오류는 `unknown`으로 남긴다. 이 제한된 분류는 새 관찰에만 적용하고 원본 파싱·귀속·사용량 계산이나 과거 `unknown`의 원인을 바꾸지 않는다.
 
-공개 inspector 출력은 version 1과 기존 호출/기록 목록을 유지한다. 새 내부 저장 형식은 한 줄에 `version=2`, 무작위 호출 `id`, 호출 내 `index`(0–5), 기존 `record`, 앞의 네 필드에 대한 `sha256`만 넣는다. record는 phase/outcome/category/reason이며 이벤트 검증 뒤 session/turn 쌍의 SHA-256 `event_key`만 추가할 수 있다. stdin·응답·작업명·환경 값·원본/오류 경로·임의 예외 메시지·사용량은 기록하거나 진단 출력하지 않는다. 원본은 기존 수집기만 읽으며 크기·identity·닫힌 턴·귀속 검사는 유지한다. 관찰의 `collected`는 수집기의 반환값을 기록한 **로컬 주장**이며 genuine Stop, 영수증 검증, DB 사용량, worker 종료, 업무 수용이나 진위의 증명이 아니다.
+점검 결과는 version 1과 기존 호출·기록 형식을 유지한다. v2 파일은 한 줄에 `version=2`, 무작위 호출 `id`, 호출 내 `index`(0–5), 기존 `record`, 앞의 네 필드에 대한 `sha256`만 넣는다. record는 phase/outcome/category/reason이며 이벤트 검증 뒤 session/turn 쌍의 SHA-256 `event_key`만 추가할 수 있다. stdin·응답·작업명·환경 값·원본/오류 경로·임의 예외 메시지·사용량은 기록하거나 진단 출력하지 않는다. 원본은 기존 수집기만 읽으며 크기·identity·닫힌 턴·귀속 검사는 유지한다. 관찰의 `collected`는 수집기의 반환값을 기록한 **로컬 주장**이며 genuine Stop, 영수증 검증, DB 사용량, worker 종료, 업무 수용이나 진위의 증명이 아니다.
 
-두 저장 형식을 합친 한도는 config별 호출 128개, 호출당 기록 6개, record JSON 512바이트다. v2 한 줄은 마지막 개행을 포함해 최대 1 KiB, 최대 768줄/768 KiB다. 읽기 전용 v1은 기존 512 KiB 한도를 유지하므로 공존 시 데이터 파일은 합계 최대 1,280 KiB(1.25 MiB)다. 정상 파일은 v1(있을 때), v2, 빈 `writer.lock`의 최대 세 개이며 새 임시 파일은 만들지 않는다. 디렉터리는 최대 네 항목만 열거해 초과·예상 밖 파일을 거부한다. 각 파일 읽기는 한도+1바이트 이내이고, 크기·소유권·일반 파일 여부·hardlink 수를 먼저 검사한다.
+### 128건 단위로 기록 보존
 
-경로는 최대 256개 구성요소를 `O_NOFOLLOW`로 열고, 생성도 열린 부모에 대한 상대 `mkdir`만 사용한다. 새 디렉터리/파일은 0700/0600이다. 기록자는 디렉터리 inode·그 안의 lock 파일·열린 v2 파일을 비대기로 잠근다. v2 파일은 `O_APPEND`와 no-follow로 한 번 열어 그 **동일 descriptor로 기존 내용을 읽고 검증한 뒤** 최대 한 줄을 한 번 추가한다. 새 파일은 배타 생성하며, 최종 검증 뒤 다른 pathname을 다시 열거나 임시 파일을 승격하지 않는다. replace/rename/unlink/truncate는 기록·오류 정리에 사용하지 않는다. 정상 append는 앞의 모든 바이트를 유지하며 파일과 디렉터리를 fsync한다. capacity에 도달하면 새 호출 관찰만 생략하고, 이미 진입한 v2 호출의 남은 단계는 한도 안에서 추가할 수 있다.
+- 첫 구간은 기존 `observations.json`(v1, 읽기 전용)과 `events-v2.jsonl`을 합쳐 128건이다. 129번째 호출부터 `events-v2-0002.jsonl`을 배타 생성하고 이후 같은 방식으로 32번째 구간까지 이어 쓴다. 구간이 바뀌어도 진행 중인 호출은 처음 진입한 구간에 남은 단계를 쓴다.
+- 한 저장 디렉터리에 최대 4,096건을 보존한다. 자동 삭제·덮어쓰기는 없다. 전체가 차면 새 호출의 진단만 생략한다. 이미 진입한 호출의 기록과 사용량 수집은 계속할 수 있다. 이전에 누락된 호출은 복원하지 않는다.
+- 호출당 최대 6개 기록, record JSON은 512바이트, v2 한 줄은 개행 포함 1 KiB, 파일당 최대 768줄·768 KiB다. v1 최대 512 KiB를 포함해 최대 24.5 MiB다. 빈 `writer.lock`을 포함해 파일은 최대 34개다. 각 파일은 크기·소유권·일반 파일 여부·링크 수를 확인하고 한도+1바이트 이내로 읽는다.
+- 구간 번호가 끊기거나 앞 구간이 덜 찼거나 호출 ID가 중복되면 새 기록을 중단한다. 같은 호출에서 이전 구간을 다시 열 때도 잠금과 파일 검사를 거친다. 쓰기 대상과 첫 구간은 다시 해석하고, 나머지는 내용 해시가 일치할 때만 그 호출에서 확인한 ID 목록과 주의 상태를 재사용한다.
+
+경로는 최대 256개 구성요소를 `O_NOFOLLOW`로 열고, 생성도 열린 부모에 대한 상대 `mkdir`만 사용한다. 새 디렉터리/파일은 0700/0600이다. 기록자는 디렉터리 inode·그 안의 lock 파일·열린 v2 파일을 비대기로 잠근다. v2 파일은 `O_APPEND`와 no-follow로 한 번 열어 그 **동일 descriptor로 기존 내용을 읽고 검증한 뒤** 최대 한 줄을 한 번 추가한다. 새 파일은 배타 생성하며, 최종 검증 뒤 다른 pathname을 다시 열거나 임시 파일을 승격하지 않는다. replace/rename/unlink/truncate는 기록·오류 정리에 사용하지 않는다. 정상 append는 앞의 모든 바이트를 유지하며 파일과 디렉터리를 fsync한다.
 
 원자성은 **완전한 기록을 해석하는 규칙**으로 한정한다. 마지막 개행·엄격한 JSON 스키마·체크섬·연속 순번·유효한 단계 상태가 모두 맞는 줄만 완전한 기록이다. OS 쓰기가 찢어지지 않는다고 보장하지 않는다. 짧은 쓰기는 재시도하지 않고, 부분 꼬리·체크섬 불일치·읽는 동안 변경된 파일은 `attention_required`로 처리한다. 이전의 유효한 바이트는 그대로 남지만 잘못된 저장소를 잘라서 성공 목록으로 반환하지 않는다. 자동 절단·수리·재수입은 없다. 체크섬은 인증 수단이 아니며 임의의 동일 소유자 변조를 인증하거나 방지한다고 주장하지 않는다.
 
 v1은 자동 이동·재작성·삭제하지 않고 읽기만 한다. v1만 있는 경우에도 기존 출력 의미를 유지하며, v1/v2에 같은 호출 ID가 있거나 v2에 중복·충돌 순번이 있으면 합쳐 채택하지 않는다. 이전 v1의 incomplete를 v2에서 소급 완성하지 않는다. 과거 임시 잔여물·예상 밖 파일·잘못된 권한·손상·한도·잠금/IO 오류에는 추가 관찰을 중단하고 저장된 바이트를 보존한다. 이 실패는 수집 결과·stdout·종료 코드나 사용자 턴 제어를 바꾸지 않는다. 빈 v2 파일만 있으면 관찰은 `unknown`이다. 각 IO의 수와 크기는 유한하지만 OS 파일시스템의 응답 시간까지 보장하지는 않는다. 기존 30초 hook 제한은 유지한다.
 
-읽기 전용 점검:
+### 구간별 읽기 전용 점검
+
+기본값은 가장 최근 구간이다. 예를 들어 129번째 호출이 기록되면 기본 조회에는 두 번째 구간의
+한 건만 나온다. 첫 128건은 `--segment 1`로 확인한다. 전체 호출 수는 `total_invocations`에서 확인한다.
 
 ```sh
 python3 scripts/completion_diagnostics.py --config /private/path/completion-hook.json inspect
+python3 scripts/completion_diagnostics.py --config /private/path/completion-hook.json inspect --segment 1
 ```
 
-config의 기존 검증(기존 DB의 읽기 전용 열기 포함) 뒤 검증된 diagnostic destination의 v1/v2 기록만 읽는다. 점검은 파일을 만들지 않고 비대기 읽기 잠금을 사용하며, 기록자가 사용 중이면 주의 상태일 수 있다. 영수증·ledger 내용·transcript는 읽거나 바꾸지 않으며 DB 수입·재처리·연결 재귀속도 하지 않는다. 출력의 `observed`는 유효한 최종 관찰이 있다는 뜻이다. `attention_required`는 손상·미완료·pending/error, `unknown`은 관찰 부재다. CLI 종료는 각각 정상 최종 관찰 0, 미완료/부재/주의 1, config 오류 2이며 수집 성공을 보증하지 않는다. `capacity_reached`도 확인한다. 모든 출력에서 `root_cause=undetermined`와 영수증/사용량/worker 종료/업무 수용 검증 false를 유지한다.
+- `segment`와 `segments`는 선택 구간과 전체 구간 수, `total_invocations`는 모든 구간의 호출 수다. `capacity_reached`는 전체 4,096건이 찼을 때만 참이다.
+- `invocations`, `status`와 종료 코드는 선택한 구간 기준이다. 정상 최종 관찰은 `observed`(0), 관찰 부재는 `unknown`(1), 미완료·pending·error는 `attention_required`(1)다. `attention_segments`에는 이런 미완료·pending·error가 있는 모든 구간 번호가 나온다. 최신 구간이 정상이어도 이전 구간에 주의 건이 있을 수 있다.
+- 구간 하나라도 손상됐거나 잠금을 얻지 못하면 부분 목록을 내지 않고 주의 상태를 반환한다. 설정 오류나 잘못된 번호 형식·범위는 종료 코드 2다.
+- 설정과 기존 DB를 읽기 전용으로 확인한 뒤 진단 파일만 검사한다. 파일 생성, 영수증·ledger 내용·transcript 조회, DB 수입·재처리·재귀속은 하지 않는다. `root_cause=undetermined`와 영수증·사용량·worker 종료·업무 수용 검증 false를 유지한다.
 
 관찰 부재는 미호출의 증거가 아니다. 프로세스 시작·Python/import/인자 처리 실패, 유효하지 않거나 읽을 수 없는 config, 관찰 저장 전 중단·IO 실패·잠금 충돌·capacity는 기록되지 않을 수 있다. config 검증 실패에는 fallback 경로나 환경 값으로 저장 위치를 고르지 않는다. 이전 missing 및 미귀속 영수증을 소급 기록하거나 이번 배정에 연결하지 않으며 과거 원인은 `undetermined`로 남긴다.
 

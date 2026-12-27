@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Bounded local invocation assertions; inspection never collects or replays Stop."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from itertools import islice
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,8 @@ from lifecycle_io import digest
 from run_records import validate_records_dir
 from trace_observation import unique, invalid_number
 
-MAX_INVOCATIONS = 128
+MAX_INVOCATIONS = 128  # Per segment, including v1 in the first.
+MAX_SEGMENTS = 32
 MAX_RECORDS = 6  # Five first-entry phases and one terminal outcome per invocation.
 MAX_RECORD_BYTES = 512
 MAX_BYTES = 512 * 1024  # Read-only legacy v1 store.
@@ -140,18 +142,27 @@ def writer_lock(fd):
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+def segment_name(number):
+    return EVENTS_NAME if number == 1 else f'events-v2-{number:04d}.jsonl'
+
+
 @contextmanager
-def event_file(directory, write=False):
+def event_file(directory, write=False, *, number=1, exclusive=False):
     """Open once, then keep the same verified descriptor through read and append."""
     flags = (os.O_RDWR | os.O_APPEND if write else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
+    name = segment_name(number)
+    if exclusive:
+        flags |= os.O_CREAT | os.O_EXCL
     try:
-        fd = os.open(EVENTS_NAME, flags, dir_fd=directory)
+        fd = os.open(name, flags, 0o600, dir_fd=directory)
     except FileNotFoundError:
+        if number != 1 or exclusive:
+            raise ValueError('diagnostic_segment_missing') from None
         if not write:
             yield None
             return
         # No retry/adoption if a name appears before this exclusive creation.
-        fd = os.open(EVENTS_NAME, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
         private_regular(os.fstat(fd), MAX_APPEND_BYTES)
         fcntl.flock(fd, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
@@ -263,14 +274,19 @@ def validate(data):
 
 
 def inventory(fd):
-    limits = {LEGACY_NAME: MAX_BYTES, EVENTS_NAME: MAX_APPEND_BYTES, 'writer.lock': 0}
-    with os.scandir(fd) as entries: names = list(islice(entries, 4))
-    if len(names) > 3 or any(n.name not in limits for n in names):
-        # Old temporary residue and unknown files remain untouched for attention.
+    limits = {LEGACY_NAME: MAX_BYTES, 'writer.lock': 0}
+    segments = {segment_name(n): n for n in range(1, MAX_SEGMENTS + 1)}
+    limits.update(dict.fromkeys(segments, MAX_APPEND_BYTES))
+    with os.scandir(fd) as entries:
+        names = [e.name for e in islice(entries, len(limits) + 1)]
+    if any(name not in limits for name in names):
         raise ValueError('diagnostic_directory_attention')
-    for entry in names:
-        info = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
-        private_regular(info, limits[entry.name])
+    for name in names:
+        private_regular(os.stat(name, dir_fd=fd, follow_symlinks=False), limits[name])
+    numbers = sorted(segments[name] for name in names if name in segments)
+    if numbers != list(range(1, len(numbers) + 1)):
+        raise ValueError('diagnostic_segment_missing')
+    return len(numbers) or 1
 
 
 def read_bytes(fd, limit):
@@ -330,19 +346,68 @@ def reconstruct(legacy, raw):
     return validate(data)
 
 
-def read_stores(directory, events):
-    inventory(directory)
-    legacy = read_legacy(directory)
-    raw, identity = read_bytes(events, MAX_APPEND_BYTES) if events is not None else (b'', None)
-    return reconstruct(legacy, raw), identity, {item['id'] for item in legacy['invocations']}
+def segment_info(data):
+    items = data['invocations']
+    return ({i['id'] for i in items},
+            any(i['records'][-1]['outcome'] in ('started', 'error', 'pending') for i in items))
 
 
-def read(fd):
+@contextmanager
+def selected_store(directory, segment=None, *, writer=None):
+    """Validate history under the directory lock and keep the selected descriptor pinned."""
+    count = inventory(directory)
+    target = count if segment is None else segment
+    if type(target) is not int or not 1 <= target <= count:
+        raise ValueError('diagnostic_segment_missing')
+    seen, attention = set(), []
+    with ExitStack() as opened:
+        for number in range(1, count + 1):
+            writable = writer is not None and number == target
+            events = opened.enter_context(event_file(directory, writable, number=number))
+            raw, identity = read_bytes(events, MAX_APPEND_BYTES) if events is not None else (b'', None)
+            if writer is not None and number != target and number != 1:
+                ids, needs_attention = writer.other_segment(number, raw)
+            else:
+                legacy = read_legacy(directory) if number == 1 else dict(version=1, invocations=[])
+                if writer is not None and any(i['id'] == writer.id for i in legacy['invocations']):
+                    raise ValueError('diagnostic_conflicting_record')
+                data = reconstruct(legacy, raw)
+                ids, needs_attention = segment_info(data)
+                if number == target:
+                    selected = events, identity, data
+            if number < count and len(ids) != MAX_INVOCATIONS:
+                raise ValueError('diagnostic_segment_gap')
+            if seen.intersection(ids):
+                raise ValueError('diagnostic_conflicting_record')
+            seen.update(ids)
+            if needs_attention:
+                attention.append(number)
+
+        if writer is not None and segment is None:
+            if writer.id in seen:
+                raise ValueError('diagnostic_conflicting_record')
+            if len(ids) == MAX_INVOCATIONS:
+                if count == MAX_SEGMENTS:
+                    raise ValueError('diagnostic_capacity')
+                target = count = count + 1
+                events = opened.enter_context(event_file(directory, True, number=target, exclusive=True))
+                raw, identity = read_bytes(events, MAX_APPEND_BYTES)
+                if raw:
+                    raise ValueError('diagnostic_journal_changed')
+                selected = events, identity, dict(version=1, invocations=[])
+        yield selected, dict(segment=target, segments=count, total_invocations=len(seen),
+                             attention_segments=attention,
+                             capacity_reached=len(seen) == MAX_SEGMENTS * MAX_INVOCATIONS)
+
+
+def read(fd, segment=None, *, summary=None):
     # Read-only, nonblocking locks; inspection creates no lock or data file.
     fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
     try:
-        inventory(fd)
-        with event_file(fd) as events: return read_stores(fd, events)[0]
+        with selected_store(fd, segment) as (selected, info):
+            if summary is not None:
+                summary.update(info)
+            return selected[2]
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
@@ -352,11 +417,23 @@ class Observation:
     def __init__(self, config):
         self.config = config
         self.id = uuid.uuid4().hex
+        self.segment = None
+        self._verified = {}
         self.current = 'entry'
         self.seen = set()
         self.event_key = None
         self.enabled = True
         self.phase('entry')
+
+    def other_segment(self, number, raw):
+        # Within this invocation only, reuse validation of unchanged non-target v2
+        # segments. Always re-open, lock and check the bytes; never cache v1.
+        checksum = hashlib.sha256(raw).digest()
+        cached = self._verified.get(number)
+        if cached is None or cached[0] != checksum:
+            data = reconstruct(dict(version=1, invocations=[]), raw)
+            self._verified[number] = checksum, segment_info(data)
+        return self._verified[number][1]
 
     def _record(self, outcome, category='none', reason='none'):
         if not self.enabled: return
@@ -366,17 +443,19 @@ class Observation:
             path = destination(self.config)
             with directory_fd(path.parent, create=True) as fd:
                 with writer_lock(fd):
-                    inventory(fd)
-                    with event_file(fd, write=True) as events:
-                        data, expected, legacy_ids = read_stores(fd, events)
-                        if self.id in legacy_ids: raise ValueError('diagnostic_conflicting_record')
-                        item = next((i for i in data['invocations'] if i['id'] == self.id), None)
-                        if item is None:
-                            if self.current != 'entry' or outcome != 'started' or len(data['invocations']) >= MAX_INVOCATIONS:
-                                raise ValueError('diagnostic_capacity_or_missing_entry')
+                    with selected_store(fd, self.segment, writer=self) as (selected, info):
+                        events, expected, data = selected
+                        if self.segment is None:
+                            if self.current != 'entry' or outcome != 'started':
+                                raise ValueError('diagnostic_conflicting_record')
+                            self.segment = info['segment']
                             item = dict(id=self.id, records=[])
                             data['invocations'].append(item)
-                        elif item['records'][-1]['outcome'] != 'started':
+                        else:
+                            item = next((i for i in data['invocations'] if i['id'] == self.id), None)
+                            if item is None:
+                                raise ValueError('diagnostic_missing_entry')
+                        if item['records'] and item['records'][-1]['outcome'] != 'started':
                             raise ValueError('diagnostic_already_final')
                         index = len(item['records'])
                         item['records'].append(record)
@@ -409,7 +488,7 @@ class Observation:
         self.enabled = False
 
 
-def inspect(config):
+def inspect(config, segment=None):
     """Read only this config's diagnostic journal, without receipt/DB/source access."""
     result = dict(version=1, status='unknown', root_cause='undetermined', invocations=[],
                   stop_receipt_verified=False, usage_verified=False, worker_exit_verified=False,
@@ -417,7 +496,7 @@ def inspect(config):
     try:
         path = destination(config)
         try:
-            with directory_fd(path.parent) as fd: data = read(fd)
+            with directory_fd(path.parent) as fd: data = read(fd, segment, summary=result)
         except FileNotFoundError:
             return result
         for item in data['invocations']:
@@ -425,7 +504,6 @@ def inspect(config):
         if result['invocations']:
             result['status'] = ('attention_required' if any(i['state'] == 'incomplete' or
                                 i['records'][-1]['outcome'] in {'error', 'pending'} for i in result['invocations']) else 'observed')
-        result['capacity_reached'] = len(data['invocations']) == MAX_INVOCATIONS
     except Exception:
         result.update(status='attention_required', issue='diagnostic_unavailable_or_invalid', invocations=[])
     return result
@@ -435,10 +513,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True)
     parser.add_argument('command', choices=['inspect'])
+    parser.add_argument('--segment', help='One-based history segment (default: latest)')
     args = parser.parse_args(argv)
     try:
         from completion_hook import load_config
-        result = inspect(load_config(args.config))
+        segment = int(args.segment) if args.segment is not None else None
+        if segment is not None and not 1 <= segment <= MAX_SEGMENTS:
+            raise ValueError('diagnostic_segment_invalid')
+        result = inspect(load_config(args.config), segment)
     except Exception:
         print(json.dumps(dict(version=1, status='unknown', issue='config_unavailable_or_invalid',
                               root_cause='undetermined', invocations=[], stop_receipt_verified=False,
