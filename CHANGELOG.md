@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [Check saved office workbooks](runtime/office-authoring.md#전달-전-확인) for matching identifiers across comparison sheets and duplicate row or cell addresses after inserting data into formatted blank rows.
 - [Discover checks per Maven and Gradle module](runtime/backend-analysis.md) and run a selected module explicitly. Show source evidence for Java dynamic Map review candidates.
 - [Group reviewed feedback](scripts/feedback_patterns.py) by role and topic. Flag repeated requests and differing guidance for review without broadening project scope.
 - [Track backend rework](runtime/backend-rework.md) during preparation and final submission with a private work key. Explicitly review whole files when Git history is unavailable. Keep user acceptance separate.
