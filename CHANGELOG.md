@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Verify explicit before/after artifact hashes for private role feedback. Document scoped example reuse across the eight supported work roles while keeping format validation and user acceptance separate.
 - Detect Java ternaries, direct null comparisons and repeated identifier-like strings in backend reviews. Explicitly selected syntax rules fail review and withhold submission recording; repeated strings remain review candidates.
 - [Check saved office workbooks](runtime/office-authoring.md#전달-전-확인) for matching identifiers across comparison sheets and duplicate row or cell addresses after inserting data into formatted blank rows.
 - [Discover checks per Maven and Gradle module](runtime/backend-analysis.md) and run a selected module explicitly. Show source evidence for Java dynamic Map review candidates.
