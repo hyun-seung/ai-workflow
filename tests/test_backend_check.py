@@ -274,7 +274,133 @@ record Body(@com.fasterxml.jackson.annotation.JsonValue Map<String,Object> value
         self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "base")
         path.write_text(path.read_text().replace('        act();', '        if (row.get("k") != null) act();'))
-        item, = self.cli("review", "A.java")["candidates"]
+        item, = [c for c in self.cli("review", "A.java")["candidates"] if c["rule"] == "dynamic_map"]
         self.assertEqual((item["declaration_line"], item["line"], item["reason"]), (2, 3, "key_branch"))
         all_rows = self.cli("review", "--current-files", "A.java")["candidates"]
-        self.assertEqual([r["context"] for r in all_rows], ["key_dependency", "unknown", "unknown"])
+        self.assertEqual([r["context"] for r in all_rows if r["rule"] == "dynamic_map"],
+                         ["key_dependency", "unknown", "unknown"])
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_logging_style_is_detected_and_fixed_without_touching_source(self):
+        path = self.root / "Logging.java"
+        path.write_text("""class Logging {
+    String format(Object value, boolean console) {
+        var label = "duration";
+        return value == null ? label : console ? "console" : "file";
+    }
+}""")
+        bad = path.read_bytes()
+        result = self.cli("review", "--enforce-rule", "explicit_type",
+                          "--enforce-rule", "ternary_expression",
+                          "--enforce-rule", "direct_null_comparison", "Logging.java", status=1)
+        self.assertEqual(result["status"], "style_failed")
+        self.assertEqual({c["rule"] for c in result["violations"]}, set(checks.STYLE_RULES))
+        self.assertEqual(sum(c["rule"] == "ternary_expression" for c in result["violations"]), 2)
+        self.assertEqual(path.read_bytes(), bad)
+        path.write_text("""class Logging {
+    String format(Object value, boolean console) {
+        String label = "duration";
+        if (java.util.Objects.isNull(value)) return label;
+        if (console) return "console";
+        return "file";
+    }
+}""")
+        result = self.cli("review", "--enforce-rule", "explicit_type",
+                          "--enforce-rule", "ternary_expression",
+                          "--enforce-rule", "direct_null_comparison", "Logging.java")
+        self.assertEqual(result["status"], "scanned")
+        self.assertEqual(result["violations"], [])
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_new_ternary_branch_is_checked_after_previous_cleanup(self):
+        path = self.root / "Log.java"
+        path.write_text("""class Log {
+    String format(boolean console) {
+        return console
+            ? "console"
+            : "file";
+    }
+}""")
+        self.git("add", "Log.java")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "previous source")
+        path.write_text(path.read_text().replace('"console"', '"terminal"'))
+        result = self.cli("review", "--enforce-rule", "ternary_expression", "Log.java", status=1)
+        self.assertEqual(result["violations"][0]["line"], 4)
+        path.write_text(path.read_text().replace('"terminal"', '"console"') + "\n// unrelated\n")
+        self.assertEqual(self.cli("review", "--enforce-rule", "ternary_expression", "Log.java")["violations"], [])
+        self.assertEqual(self.cli("review", "--current-files", "--enforce-rule", "ternary_expression",
+                                  "Log.java", status=1)["status"], "style_failed")
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_repeated_keys_are_advisory_and_do_not_expose_literal_values(self):
+        path = self.root / "Store.java"
+        path.write_text("""@Name("SECRET") class Store {
+    static final String FIRST = "SECRET", SECOND = "SECRET";
+    String read() { return redis.get("SECRET"); }
+    void write() { redis.set("SECRET", value); }
+}""")
+        result = self.cli("review", "--enforce-rule", "explicit_type", "Store.java")
+        item, = result["candidates"]
+        self.assertEqual(item["rule"], "repeated_string")
+        self.assertEqual(item["related_lines"], [3, 4])
+        self.assertEqual(item["occurrences"], 2)
+        self.assertEqual(result["violations"], [])
+        path.write_text(path.read_text().replace('redis.get("SECRET")', 'redis.get(FIRST)')
+                        .replace('redis.set("SECRET", value)', 'redis.set(FIRST, value)'))
+        self.assertEqual(self.cli("review", "Store.java")["candidates"], [])
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_null_ternary_comments_strings_generics_and_standard_api_are_not_findings(self):
+        (self.root / "Safe.java").write_text("""class Safe {
+    String description = "if (x == null) ? a : b";
+    char punctuation = '?';
+    List<?> values;
+    // value != null ? "a" : "b"
+    boolean valid(Object value) { return Objects.nonNull(value); }
+    boolean same(int x, int y) { return x == y; }
+}""")
+        result = self.cli("review", "--enforce-rule", "ternary_expression",
+                          "--enforce-rule", "direct_null_comparison", "Safe.java")
+        self.assertEqual(result["candidates"], [])
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_gate_blocks_presentation_journal_and_preserves_partial_and_parse_failures(self):
+        path = self.root / "Bad.java"
+        path.write_text("class Bad { boolean f(Object x) { return null != x; } }")
+        journal = self.root / "records"
+        journal.mkdir()
+        args = ("review", "--enforce-rule", "direct_null_comparison")
+        result = self.cli(*args, "--project", str(self.root), "--submit", "work-01",
+                          "--records-dir", str(journal), "Bad.java", status=1)
+        self.assertEqual(result["rework"], {"recorded": False, "reason": "incomplete_check"})
+        self.assertEqual(list(journal.iterdir()), [])
+        (self.root / "other.kt").touch()
+        self.assertEqual(self.cli(*args, "Bad.java", "other.kt", status=1)["status"], "partial")
+        path.write_text("class Bad {")
+        self.assertEqual(self.cli(*args, "Bad.java", status=2)["status"], "unverified")
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_parentheses_do_not_hide_null_comparison(self):
+        (self.root / "Nullable.java").write_text("""class Nullable {
+    boolean absent(Object value) { return (value) == ((null)); }
+    boolean present(Object value) { return ((null)) != (value); }
+}""")
+        result = self.cli("review", "--enforce-rule", "direct_null_comparison", "Nullable.java", status=1)
+        self.assertEqual([c["line"] for c in result["violations"]], [2, 3])
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_duplicate_added_to_existing_literal_is_reported_at_changed_occurrence(self):
+        path = self.root / "Keys.java"
+        path.write_text("""class Keys {
+    Object read() { return get("field_name"); }
+    void run() { act(); }
+}""")
+        self.git("add", "Keys.java")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "first occurrence")
+        path.write_text(path.read_text().replace("act()", 'set("field_name", value)'))
+        item, = self.cli("review", "Keys.java")["candidates"]
+        self.assertEqual((item["rule"], item["line"], item["related_lines"]), ("repeated_string", 3, [2, 3]))
+        (self.root / "Separate.java").write_text('class Separate { String s = "field_name"; }')
+        self.assertEqual(self.cli("review", "Separate.java")["candidates"], [])

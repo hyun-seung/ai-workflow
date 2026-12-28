@@ -1,7 +1,8 @@
 # 백엔드 구현과 코드 품질 검토
 
 [변경 품질 기준](../principles/change-quality.md)을 백엔드의 구현·자체 점검과 기존 검증자
-검토에 연결한다. 새 검사 단계·에이전트·모델이나 자동 차단 기능을 추가하는 문서는 아니다.
+검토에 연결한다. 검사 명령의 선택적 규칙 차단은 아래 절차를 따른다. 별도 검토 에이전트는
+기본으로 추가하지 않는다.
 현재 요청과 프로젝트 지침을 우선하며 이미 동결된 요구·한도·검토 범위를 소급 변경하지 않는다.
 
 ## 필요한 상세만 읽기
@@ -47,6 +48,9 @@ python3 -B "$WORKFLOW_ROOT/local/role-feedback/feedback.py" brief "$PROJECT_ROOT
   함께 지정한다. `available`은 준비 상태다. [품질 스킬](backend-skill-usage.md)과 해당
   [Spring 원본](backend-spring.md)의 적용 범위·버전을 확인하고 필요한 부분을 읽는다.
   관련 선호가 있으면 첫 구현과 제출 전에 같은 질문으로 대조한다.
+- 반복 지적을 받으면 기존 프로젝트 개발 규칙이나 연결된 비공개 선호에 적용 범위와 예외를
+  남긴다. 구현자와 검증자가 동일한 기준을 읽고 새 기능·로그·설정 변경에도 적용한다.
+  과거 정리 완료나 기능 시험 통과로 이후 변경의 스타일 검사를 대신하지 않는다.
 - 필수 `clean-code`와 선택한 `spring-boot`는 해당 태그·역할의 사용 가능 `skill`이어야 한다.
   누락·후보 없는 태그·연결된 개인 요약 미확인은 `incomplete`(종료 1)다. 누락된 부분은
   적용했다고 보고하지 말고 프로젝트 지침에 따라 확인 가능한 작업을 계속한다.
@@ -69,12 +73,36 @@ python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" review --project "$PROJECT_
 - Python AST와 Java [JDK 구문 분석기](../scripts/BackendReview.java)(JDK 17 이상)가 현재 소스를
   읽어 추가·수정 행에서 종료 분기 뒤 `else`와 예외 무시 후보를 찾는다. Java는 시작 클래스 밖
   지역 `var`와 [동적 Map의 사용 맥락](backend-analysis.md#동적-map-검토-순서)도 확인한다. 프로젝트 빌드와 타입 해석은 수행하지 않는다.
+- Java는 삼항 표현(`ternary_expression`), `== null`·`!= null` 비교
+  (`direct_null_comparison`), 같은 파일의 반복 문자열(`repeated_string`)도 표시한다.
+  반복 문자열은 3자 이상인 영문 식별자 형태의 문자열이 두 번 이상 나온 경우다.
+  애너테이션과 `static final` 변수 안의 값은 제외한다. 값 원문은 출력하지 않고 발생 횟수와
+  관련 행을 표시한다. 파일 간 중복·동적 문자열·타입 의미는 분석하지 않는다.
 - `scanned`(종료 0)에서도 `candidates`의 파일·행·규칙을 [제출 전 읽기 점검](backend-review.md)에
   대조한다. 명시 규칙 위반은 수정하고 영향 검사를 다시 한다. 직렬화 경계 등 정당한 예외와
   선택적 권고는 구분한다. 후보 수로 반려하지 않는다. 검토자는 시작 커밋·검사 파일 목록·해시가
   일치하면 결과를 재사용하고 책임·이름·분기 순서와 실제 부수효과를 독립 판단한다.
 - 사용자가 보는 최종본을 제시하는 담당자만 [측정 옵션](backend-rework.md#준비와-제출에-연결)을 붙인다.
   자체 점검·독립 검토·여러 묶음으로 나눈 검사는 제출로 기록하지 않는다.
+
+### 명시된 Java 스타일의 제출 차단
+
+프로젝트가 명시 타입·삼항 대신 if·표준 null 검사를 요구하면 같은 선택을 구현자와
+검증자가 아래처럼 사용한다. 일부 표현을 허용하는 프로젝트는 해당 규칙을 선택하지 않고
+검토 후보와 예외 이유를 확인한다. 기본값은 [Java 작성 기준](backend-java.md)이다.
+
+```sh
+python3 -B "$WORKFLOW_ROOT/scripts/backend_check.py" review --project "$PROJECT_ROOT" --base "$START_COMMIT" \
+  --enforce-rule explicit_type --enforce-rule ternary_expression --enforce-rule direct_null_comparison \
+  -- src/Order.java
+```
+
+선택한 규칙의 후보가 변경 행에 있으면 `style_failed`·종료 1이다.
+`--current-files`에서는 지정한 파일 전체를 검사한다. `enforced_rules`와 `violations`를
+최종 파일 해시와 함께 남기고 수정 후 다시 검사한다. 실패 시 `--submit`의 제출 장부를
+갱신하지 않는다. 삭제·미지원은 `partial`, 파싱·도구 오류는 `unverified`로 유지한다.
+반복 문자열은 의미 확인이 필요해 차단 대상으로 선택할 수 없다.
+Git hook·프로젝트 CI·앱 자동 실행을 설치하지 않으며 명령을 호출한 범위에서만 차단한다.
 
 ### Git 이력이 없는 프로젝트
 

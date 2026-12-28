@@ -14,6 +14,7 @@ import backend_analysis
 import skill_catalog as catalog
 
 REQUIRED = {"code-quality": "clean-code", "spring-boot": "spring-boot"}
+STYLE_RULES = ("explicit_type", "ternary_expression", "direct_null_comparison")
 MAX_BYTES = 1024 * 1024
 
 
@@ -132,11 +133,15 @@ def record(findings, name, added, lines, rule):
                        "json_write": "boundary"}.get(reason, "unknown")
             item.update(context=context, reason=reason, declaration_line=declaration,
                         evidence_line=evidence if context != "unknown" else None)
+        if rule == "repeated_string":
+            item.update(occurrences=len(lines), related_lines=sorted(set(lines)))
         findings.append(item)
         return
 
 
-def review(project, base, files, *, current_files=False):
+def review(project, base, files, *, current_files=False, enforce_rules=()):
+    if set(enforce_rules) - set(STYLE_RULES):
+        raise ValueError("unknown style rule")
     if len(files) > 64:
         raise ValueError("split the review into batches")
     commit = None
@@ -185,9 +190,15 @@ def review(project, base, files, *, current_files=False):
     if checked and not omitted:
         fileset = sorted((row["file"], row["sha256"]) for row in checked)
         snapshot = hashlib.sha256(json.dumps(fileset, separators=(",", ":")).encode()).hexdigest()
-    return {"status": "partial" if omitted else "scanned", "base": commit, "snapshot": snapshot,
+    result = {"status": "partial" if omitted else "scanned", "base": commit, "snapshot": snapshot,
             "scope": "current_files" if current_files else "changed_lines",
             "files": checked, "omitted": omitted, "candidates": findings}
+    if enforce_rules:
+        result["enforced_rules"] = sorted(set(enforce_rules))
+        result["violations"] = [c for c in findings if c["rule"] in enforce_rules]
+        if result["violations"] and not omitted:
+            result["status"] = "style_failed"
+    return result
 
 
 def connect_rework(args, result):
@@ -230,6 +241,8 @@ def main(argv=None):
     end.add_argument("--submit", dest="work", metavar="WORK", help="record this presentation to the user")
     end.add_argument("--records-dir", type=Path)
     end.add_argument("--time-missing", action="store_true", help="exclude incomplete correction time")
+    end.add_argument("--enforce-rule", choices=STYLE_RULES, action="append", default=[],
+                     help="fail review and withhold submission on a selected project style rule")
     end.add_argument("files", nargs="+")
     analysis = commands.add_parser("analyze", help="discover configured checks or run one trusted project task")
     analysis.add_argument("--project", type=Path, default=Path.cwd())
@@ -264,7 +277,8 @@ def main(argv=None):
                 if result["analysis"]["status"] == "unverified":
                     result["status"] = "incomplete"
         else:
-            result = review(args.project.resolve(strict=True), args.base, args.files, current_files=args.current_files)
+            result = review(args.project.resolve(strict=True), args.base, args.files,
+                            current_files=args.current_files, enforce_rules=args.enforce_rule)
     except (ValueError, TypeError, KeyError, OSError, RecursionError, SyntaxError, subprocess.SubprocessError) as error:
         print(json.dumps({"status": "unverified", "step": args.command, "reason": failure_reason(error, args.command)}))
         return 2
@@ -273,7 +287,7 @@ def main(argv=None):
     print(json.dumps(result, ensure_ascii=False))
     if result.get("rework", {}).get("status") == "unverified":
         return 2
-    return int(result["status"] in ("incomplete", "partial"))
+    return int(result["status"] in ("incomplete", "partial", "style_failed"))
 
 
 if __name__ == "__main__":

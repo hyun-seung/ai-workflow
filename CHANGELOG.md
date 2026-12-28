@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Detect Java ternaries, direct null comparisons and repeated identifier-like strings in backend reviews. Explicitly selected syntax rules fail review and withhold submission recording; repeated strings remain review candidates.
 - [Check saved office workbooks](runtime/office-authoring.md#전달-전-확인) for matching identifiers across comparison sheets and duplicate row or cell addresses after inserting data into formatted blank rows.
 - [Discover checks per Maven and Gradle module](runtime/backend-analysis.md) and run a selected module explicitly. Show source evidence for Java dynamic Map review candidates.
 - [Group reviewed feedback](scripts/feedback_patterns.py) by role and topic. Flag repeated requests and differing guidance for review without broadening project scope.

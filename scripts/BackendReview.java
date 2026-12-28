@@ -1,5 +1,6 @@
 import com.sun.source.tree.AnnotationTree;
 import com.sun.source.tree.BlockTree;
+import com.sun.source.tree.BinaryTree;
 import com.sun.source.tree.CatchTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
@@ -9,11 +10,13 @@ import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.IfTree;
 import com.sun.source.tree.ImportTree;
 import com.sun.source.tree.LambdaExpressionTree;
+import com.sun.source.tree.LiteralTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.ModifiersTree;
 import com.sun.source.tree.ParameterizedTypeTree;
+import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.StatementTree;
 import com.sun.source.tree.SwitchExpressionTree;
 import com.sun.source.tree.SwitchTree;
@@ -34,6 +37,8 @@ import javax.tools.StandardJavaFileManager;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -41,6 +46,7 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
     private final int index;
     private final CompilationUnitTree unit;
     private final SourcePositions positions;
+    private final Map<String, List<Tree>> strings = new LinkedHashMap<>();
 
     BackendReview(int index, CompilationUnitTree unit, SourcePositions positions) {
         this.index = index;
@@ -60,6 +66,54 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
     private static String simpleName(Tree type) {
         String name = type.toString();
         return name.substring(name.lastIndexOf('.') + 1);
+    }
+
+    @Override
+    public Void visitConditionalExpression(ConditionalExpressionTree tree, Boolean boot) {
+        report("ternary_expression", tree, tree.getCondition(), tree.getTrueExpression(), tree.getFalseExpression());
+        return super.visitConditionalExpression(tree, boot);
+    }
+
+    @Override
+    public Void visitBinary(BinaryTree tree, Boolean boot) {
+        if ((tree.getKind() == Tree.Kind.EQUAL_TO || tree.getKind() == Tree.Kind.NOT_EQUAL_TO)
+                && (isNullLiteral(tree.getLeftOperand()) || isNullLiteral(tree.getRightOperand()))) {
+            report("direct_null_comparison", tree);
+        }
+        return super.visitBinary(tree, boot);
+    }
+
+    private static boolean isNullLiteral(Tree tree) {
+        while (tree instanceof ParenthesizedTree parentheses) tree = parentheses.getExpression();
+        return tree.getKind() == Tree.Kind.NULL_LITERAL;
+    }
+
+    @Override
+    public Void visitLiteral(LiteralTree tree, Boolean boot) {
+        if (tree.getValue() instanceof String value && value.matches("[A-Za-z_][A-Za-z0-9_.:-]{2,}")) {
+            // Annotation values and named constants already have a distinct contract.
+            boolean excluded = false;
+            for (TreePath path = getCurrentPath().getParentPath(); path != null; path = path.getParentPath()) {
+                Tree parent = path.getLeaf();
+                if (parent instanceof AnnotationTree) { excluded = true; break; }
+                if (parent instanceof VariableTree variable
+                        && variable.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.STATIC)
+                        && variable.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.FINAL)) {
+                    excluded = true; break;
+                }
+                if (parent instanceof MethodTree || parent instanceof ClassTree) break;
+            }
+            if (!excluded) strings.computeIfAbsent(value, key -> new ArrayList<>()).add(tree);
+        }
+        return super.visitLiteral(tree, boot);
+    }
+
+    private void reportRepeatedStrings() {
+        for (List<Tree> occurrences : strings.values()) {
+            if (occurrences.size() > 1) {
+                report("repeated_string", occurrences.toArray(Tree[]::new));
+            }
+        }
     }
 
     @Override
@@ -257,7 +311,9 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
                     }
                 }, List.of("-proc:none"), null, List.of(file));
                 CompilationUnitTree unit = task.parse().iterator().next();
-                new BackendReview(i, unit, Trees.instance(task).getSourcePositions()).scan(unit, false);
+                BackendReview review = new BackendReview(i, unit, Trees.instance(task).getSourcePositions());
+                review.scan(unit, false);
+                review.reportRepeatedStrings();
             }
         }
     }
