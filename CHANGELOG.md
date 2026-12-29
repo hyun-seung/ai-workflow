@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run the four Python CI shards one at a time after repeated hosted runner allocation failures. Preserve every shard and the independent frontend job; remote validation is still required.
 ## 0.16.0 — quality checks and role feedback source label, no tagged release
 
 - Verify explicit before/after artifact hashes for private role feedback. Document scoped example reuse across the eight supported work roles while keeping format validation and user acceptance separate.

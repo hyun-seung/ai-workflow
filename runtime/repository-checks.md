@@ -2,7 +2,8 @@
 
 [Repository checks](../.github/workflows/checks.yml)는 main push·PR·명시 실행에서
 공개 fixture 검사를 실행하도록 구성되어 있다. Python 테스트 모듈은 이름 정렬 후 네 job에
-겹침 없이 나누고 Node 검사를 별도 job으로 병렬 실행한다. 문서 전체 검사는 첫 Python job에서 한다.
+겹침 없이 나누고 Python job은 `max-parallel: 1`로 하나씩 실행한다. Node 검사는 별도 job으로
+병렬 실행한다. 문서 전체 검사는 첫 Python job에서 한다.
 workflow 파일 추가나 로컬 통과는 원격 CI 실행·통과의 증거가 아니다.
 
 [Workflow lint](../.github/workflows/workflow-lint.yml)는 별도 workflow에서 actionlint 1.7.12로
@@ -36,6 +37,11 @@ runner 배정 실패와 테스트 실패를 구분한다. `macos-15` ARM runner�
 검사가 시작되기 전에 반복 취소된 사례에 대응해 Python/문서는 `macos-15-intel`로 고정한다.
 Intel runner도 즉시 배정을 보장하지 않으므로 실제 job의 단계·오류를 확인한다. 배정 실패는
 취소된 job만 제한적으로 재실행하고, 테스트 실패는 해당 로그를 확인해 수정한다.
+Intel 전환 후에도 네 Python shard 중 하나만 실행되고 나머지가 배정 실패로 취소된 사례가
+반복돼, 같은 matrix의 동시 요청을 하나로 제한했다.
+[max-parallel](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations)은
+동시에 실행할 matrix job 수를 제한한다. runner 용량을 늘리거나 전체 workflow 실행을 직렬화하지는 않는다.
+검사 네 묶음과 실패 판정은 유지하며 병렬 실행에 비해 총 경과 시간이 늘 수 있다.
 workflow를 바꾼 뒤에는 새 commit으로 실행한다. 과거 실행의
 [재실행](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)은
 원래 commit·ref를 사용하므로 runner 변경을 검증할 수 없다.
