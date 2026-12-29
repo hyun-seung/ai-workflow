@@ -231,7 +231,7 @@ def main(argv=None):
     start.add_argument("--correction", choices=("defect", "omission", "recurrence"),
                        help="start a confirmed user correction after successful preparation")
     start.add_argument("--tag", action="append", default=[],
-                       choices=("code-quality", "spring-boot", "api", "debugging", "architecture"))
+                       choices=("code-quality", "spring-boot", "api", "debugging", "architecture", "logging"))
     prefs = start.add_mutually_exclusive_group()
     prefs.add_argument("--feedback-stdin", action="store_true", help="include the supplied private brief in local output")
     prefs.add_argument("--feedback-excluded", action="store_true")

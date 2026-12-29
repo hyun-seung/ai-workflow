@@ -45,8 +45,9 @@ python3 -B "$WORKFLOW_ROOT/local/role-feedback/feedback.py" brief "$PROJECT_ROOT
   루트와 변경 모듈의 검사 후보를 구분하고 대상 프로젝트의 필수 검사·실행 방법을 우선한다.
 - `prepare`가 기존 카탈로그 조회를 겸한다. `code-quality`는 기본이며 빌드에서 Spring Boot를
   확인한 경우만 `--tag spring-boot`를 넣는다. 필요하면 `api`, `architecture`, `debugging` 태그를
-  함께 지정한다. `available`은 준비 상태다. [품질 스킬](backend-skill-usage.md)과 해당
-  [Spring 원본](backend-spring.md)의 적용 범위·버전을 확인하고 필요한 부분을 읽는다.
+  함께 지정한다. Java 로그를 변경할 때는 `--tag logging`을 추가한다. `available`은 준비 상태다.
+  [품질 스킬](backend-skill-usage.md)과 해당 [Spring 원본](backend-spring.md)의 적용 범위·버전을
+  확인하고 필요한 부분을 읽는다.
   관련 선호가 있으면 첫 구현과 제출 전에 같은 질문으로 대조한다.
 - 반복 지적을 받으면 기존 프로젝트 개발 규칙이나 연결된 비공개 선호에 적용 범위와 예외를
   남긴다. 구현자와 검증자가 동일한 기준을 읽고 새 기능·로그·설정 변경에도 적용한다.

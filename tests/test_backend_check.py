@@ -71,6 +71,32 @@ class PreparationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checks.prepare(self.root, "backend", [])
 
+    def test_logging_reference_is_opt_in_for_both_roles(self):
+        self.install("clean-code")
+        missing = checks.prepare(self.root, "backend", ["logging"])
+        self.assertEqual(missing["status"], "incomplete")
+        self.assertEqual(missing["unmatched_tags"], ["logging"])
+        source = self.install("logging-patterns", mode="reference-only")
+        for role in ("backend", "verifier"):
+            with self.subTest(role=role):
+                normal = checks.prepare(self.root, role, [])
+                self.assertEqual([s["id"] for s in normal["skills"]], ["clean-code"])
+                selected = checks.prepare(self.root, role, ["logging"])
+                self.assertEqual(selected["status"], "available")
+                logging = next(s for s in selected["skills"] if s["id"] == "logging-patterns")
+                self.assertEqual(logging["mode"], "reference-only")
+        source.write_text("changed")
+        self.assertEqual(checks.prepare(self.root, "backend", [])["status"], "available")
+        with self.assertRaises(ValueError):
+            checks.prepare(self.root, "backend", ["logging"])
+
+    def test_disabled_logging_reference_does_not_satisfy_selected_tag(self):
+        self.install("clean-code")
+        self.install("logging-patterns", status="disabled", mode="reference-only")
+        selected = checks.prepare(self.root, "verifier", ["logging"])
+        self.assertEqual(selected["status"], "incomplete")
+        self.assertEqual(selected["unmatched_tags"], ["logging"])
+
     def test_linked_feedback_requires_actual_input_or_exclusion(self):
         self.install("clean-code")
         self.guide.touch()

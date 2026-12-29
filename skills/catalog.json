@@ -220,6 +220,26 @@
       ],
       "reviewed_at": "2026-12-08",
       "review": "Source-reviewed pilot; responsibility/dependency/test boundaries only. No interface at every boundary, framework-free rewrite, DDD/ports/adapters/events or extra tools by default; project contracts and runtime/backend-quality.md win."
+    },
+    {
+      "id": "logging-patterns",
+      "repo": "decebals/claude-code-java",
+      "path": "skills/logging-patterns",
+      "ref": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "roles": [
+        "backend",
+        "verifier"
+      ],
+      "tags": [
+        "logging"
+      ],
+      "mode": "reference-only",
+      "license": "MIT",
+      "license_paths": [
+        "LICENSE"
+      ],
+      "reviewed_at": "2026-12-29",
+      "review": "Pinned reference-only pilot. Use SLF4J argument evaluation, single exception boundary and scoped context restoration; runtime/backend-boundaries.md and backend-skill-usage.md override JSON defaults, new dependencies, identifiers, blanket MDC.clear and unmeasured token claims. No product quality certification."
     }
   ],
   "discovery_sources": [
@@ -232,7 +252,8 @@
     "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
     "https://github.com/sivaprasadreddy/sivalabs-agent-skills",
     "https://github.com/patbaumgartner/clean-code-skill",
-    "https://github.com/wshobson/agents"
+    "https://github.com/wshobson/agents",
+    "https://github.com/decebals/claude-code-java"
   ],
   "deferred": [
     {

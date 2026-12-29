@@ -9,7 +9,6 @@
 ```sh
 python3 /path/to/ai-workflow/scripts/skill_catalog.py check
 python3 /path/to/ai-workflow/scripts/skill_catalog.py select --role frontend --tag web --tag react-web
-python3 /path/to/ai-workflow/scripts/skill_catalog.py select --role backend --tag api
 ```
 
 | 역할 | 작업에 맞는 선택 | 전달할 결과 |
@@ -18,7 +17,7 @@ python3 /path/to/ai-workflow/scripts/skill_catalog.py select --role backend --ta
 | 설계자 | API 계약 작업이면 `--role architect --tag api` | 요청·응답·오류·호환성·검증 경계 |
 | 디자이너 | 기본 후보와 필요 시 `--tag expo` | 화면 기준·상태·기존 시스템과 유지 요소 |
 | 프론트엔드 | Web은 `web`/`react-web`, native는 `react-native`/`expo` | 실제 화면·상호작용·API 연동과 자체 검증 |
-| 백엔드 | API는 `api`, 원인 조사는 `debugging` | 구현·API 계약·자체 검증·미검증 범위 |
+| 백엔드 | [구현·검토 준비](../runtime/backend-quality.md#개발-전-준비와-제출-전-변경분-검사)에서 필요한 태그를 함께 선택 | 구현·API 계약·자체 검증·미검증 범위 |
 | 검증자 | 기본 후보와 해당 작업의 `web`/`debugging` | 원래 완료 기준별 통과·실패·미검증 |
 
 태그 없는 선택은 해당 역할의 `common` 후보만 반환한다. 빈 목록이 역할 지침 부재나 전체 미설치를 뜻하지 않는다. 태그를 추가해 해당 작업의 후보를 확인한다. 출력의 설치 경로·고정 버전·상태·모드를 확인하고 원문 중 관련 부분을 읽는다. `pilot`은 제한적 시범 사용이 가능하며 `reference-only`는 관련 방법만 참고한다. 설치만으로 사용·통과를 기록하지 않는다.

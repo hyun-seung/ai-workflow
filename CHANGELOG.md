@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a pinned [Java logging reference](skills/backend-logging-review.md) for backend developers and verifiers who select `prepare --tag logging`. Cover argument evaluation, observed state and request context restoration.
+- Add a [request example for existing backends](projects/README.md#기존-백엔드-코드를-개선할-때) covering behavior preservation and independent review. Clarify project style exceptions and keep documentation-only updates scoped to documents.
 - Apply backend correction examples during the first implementation. Clarify direct processing order, logging boundaries, application-owned connections and original query limits. Flag calls inside Optional-style fallbacks for review without assuming I/O or enforcing a blanket lambda ban.
 - Run the four Python CI shards one at a time after repeated hosted runner allocation failures. Preserve every shard and the independent frontend job. The first sequential hosted run passed.
 

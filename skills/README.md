@@ -29,8 +29,8 @@ python3 scripts/skill_catalog.py select --role frontend --tag web --tag react-we
 | 설계자 | 프로젝트 계약 중심 설계. API는 `--tag api`, 책임·의존 경계는 `--tag architecture`의 reference-only 관점 선택. 필요할 때 `code-quality` 추가 | API·상태·오류 계약, 대안·위험, 구현·검증 경계 |
 | 디자이너 | `frontend-design`, Impeccable `shape`/`critique`; Expo 토큰 작업은 `expo-design-system` | 정확한 기준 시안·고정 요소, 행동 위계·상태·접근성 조건 |
 | 프론트엔드 | 스택에 맞게 `web`, `react-web`, `react-native`, `expo` 태그 선택. 필요 시 polish/harden·break-ui·debugging | 구현, 자체 테스트·실제 화면·연동 범위, 남은 차이 |
-| 백엔드 | Spring은 `--tag spring-boot`, 구현·수정 품질은 `--tag code-quality`. 책임 경계 설계가 필요할 때만 `architecture` 추가. API는 `api`, 원인 분석은 `debugging` | API·데이터 변경, 품질 판단·작은 수정과 권한·오류·동시성 등 영향 검증 |
-| 검증자 | 원래 요구사항에서 독립 판정. 백엔드 품질은 `code-quality`, 해당 Spring 변경은 `spring-boot`. 화면은 break-ui·Web·필요한 Impeccable audit | AC별 통과/실패/미검증, 품질 지적·재현·대상 버전·증거 |
+| 백엔드 | [준비 명령](../runtime/backend-quality.md#시작할-때)에서 기본 `code-quality`에 해당 작업의 `spring-boot`·`logging`·`architecture`·`api`·`debugging`을 선택 | API·데이터 변경, 품질 판단·작은 수정과 권한·오류·동시성 등 영향 검증 |
+| 검증자 | 원래 요구사항에서 독립 판정. 백엔드는 검증자 역할이 지원하는 태그만 선택하고 Java 로그 변경에는 `logging` 추가. 화면은 break-ui·Web·필요한 Impeccable audit | AC별 통과/실패/미검증, 품질 지적·재현·대상 버전·증거 |
 | 업무 문서 작성·편집자 | [역할 스킬](../.agents/skills/ai-role-office-author/SKILL.md)과 실제 환경의 Spreadsheets/Documents 등 해당 형식 스킬. 기존 양식·간결한 편집·계산/출력 확인 | 최종 파일, 실제 검사와 남은 제한; 업무 원본/선호는 비공개 |
 
 디자이너는 제품 선택을, 개발자는 구현과 자체 수정을, 검증자는 누락·연동과 증거를 담당한다. 작은 작업은 한 에이전트가 수행할 수 있다. 별도 역할·스킬이 별도 에이전트 실행 권한을 뜻하지 않는다.
