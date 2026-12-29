@@ -404,3 +404,52 @@ record Body(@com.fasterxml.jackson.annotation.JsonValue Map<String,Object> value
         self.assertEqual((item["rule"], item["line"], item["related_lines"]), ("repeated_string", 3, [2, 3]))
         (self.root / "Separate.java").write_text('class Separate { String s = "field_name"; }')
         self.assertEqual(self.cli("review", "Separate.java")["candidates"], [])
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_fallback_calls_distinguish_eager_and_deferred_without_claiming_io(self):
+        (self.root / "Fallback.java").write_text("""class Fallback {
+    Object eager() { return cache.orElse(load()); }
+    Object lazy() { return cache.orElseGet(() -> load()); }
+    Object block() { return cache.orElseGet(() -> { return load(); }); }
+    Object reference() { return cache.orElseGet(this::load); }
+    Object construct() { return cache.orElse(new Item()); }
+    Object parentheses() { return cache.orElse((load())); }
+    Object constant() { return cache.orElse(null); }
+    Object simple() { return cache.orElseGet(() -> DEFAULT); }
+    String text = "cache.orElse(SECRET())";
+    // cache.orElseGet(() -> SECRET());
+}""")
+        result = self.cli("review", "Fallback.java")
+        self.assertEqual([(c["line"], c["rule"], c.get("reason")) for c in result["candidates"]], [
+            (2, "fallback_call", "eager_call"),
+            (3, "fallback_call", "deferred_call"),
+            (4, "fallback_call", "deferred_call"),
+            (5, "fallback_call", "deferred_call"),
+            (6, "fallback_call", "eager_call"),
+            (7, "fallback_call", "eager_call")])
+        self.assertEqual(result["status"], "scanned")
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_fallback_body_change_is_reviewed_and_explicit_branch_removes_candidate(self):
+        path = self.root / "Read.java"
+        path.write_text("""class Read {
+    Object value() {
+        return cached.orElseGet(() -> {
+            return load();
+        });
+    }
+}""")
+        self.git("add", "Read.java")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "fallback before")
+        path.write_text(path.read_text().replace("load()", "readStore()"))
+        item, = self.cli("review", "Read.java")["candidates"]
+        self.assertEqual((item["line"], item["reason"]), (4, "deferred_call"))
+        path.write_text("""class Read {
+    Object value() {
+        Optional<Item> value = cached;
+        if (value.isPresent()) return value.get();
+        return readStore();
+    }
+}""")
+        self.assertEqual(self.cli("review", "Read.java")["candidates"], [])

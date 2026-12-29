@@ -135,6 +135,8 @@ def record(findings, name, added, lines, rule):
                         evidence_line=evidence if context != "unknown" else None)
         if rule == "repeated_string":
             item.update(occurrences=len(lines), related_lines=sorted(set(lines)))
+        if rule == "fallback_call":
+            item["reason"] = reason
         findings.append(item)
         return
 

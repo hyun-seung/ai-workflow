@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Run the four Python CI shards one at a time after repeated hosted runner allocation failures. Preserve every shard and the independent frontend job; remote validation is still required.
+- Apply backend correction examples during the first implementation. Clarify direct processing order, logging boundaries, application-owned connections and original query limits. Flag calls inside Optional-style fallbacks for review without assuming I/O or enforcing a blanket lambda ban.
+- Run the four Python CI shards one at a time after repeated hosted runner allocation failures. Preserve every shard and the independent frontend job. The first sequential hosted run passed.
+
 ## 0.16.0 — quality checks and role feedback source label, no tagged release
 
 - Verify explicit before/after artifact hashes for private role feedback. Document scoped example reuse across the eight supported work roles while keeping format validation and user acceptance separate.

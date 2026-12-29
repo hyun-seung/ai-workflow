@@ -12,9 +12,11 @@ import com.sun.source.tree.ImportTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.LiteralTree;
 import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.ModifiersTree;
+import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.ParameterizedTypeTree;
 import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.StatementTree;
@@ -27,6 +29,7 @@ import com.sun.source.util.JavacTask;
 import com.sun.source.util.SourcePositions;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
+import com.sun.source.util.TreeScanner;
 import com.sun.source.util.Trees;
 
 import javax.tools.Diagnostic;
@@ -84,8 +87,12 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
     }
 
     private static boolean isNullLiteral(Tree tree) {
+        return unparenthesized(tree).getKind() == Tree.Kind.NULL_LITERAL;
+    }
+
+    private static Tree unparenthesized(Tree tree) {
         while (tree instanceof ParenthesizedTree parentheses) tree = parentheses.getExpression();
-        return tree.getKind() == Tree.Kind.NULL_LITERAL;
+        return tree;
     }
 
     @Override
@@ -114,6 +121,40 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
                 report("repeated_string", occurrences.toArray(Tree[]::new));
             }
         }
+    }
+
+    @Override
+    public Void visitMethodInvocation(MethodInvocationTree tree, Boolean boot) {
+        if (tree.getMethodSelect() instanceof MemberSelectTree target && tree.getArguments().size() == 1) {
+            Tree argument = unparenthesized(tree.getArguments().get(0));
+            String method = target.getIdentifier().toString();
+            if (method.equals("orElse") && (argument instanceof MethodInvocationTree || argument instanceof NewClassTree)) {
+                report("fallback_call:eager_call", tree, argument);
+            }
+            if (method.equals("orElseGet") && argument instanceof MemberReferenceTree) {
+                report("fallback_call:deferred_call", tree, argument);
+            }
+            if (method.equals("orElseGet") && argument instanceof LambdaExpressionTree lambda) {
+                List<Tree> calls = new ArrayList<>();
+                new TreeScanner<Void, Void>() {
+                    @Override
+                    public Void visitMethodInvocation(MethodInvocationTree call, Void unused) {
+                        calls.add(call);
+                        return super.visitMethodInvocation(call, unused);
+                    }
+                    @Override
+                    public Void visitNewClass(NewClassTree creation, Void unused) {
+                        calls.add(creation);
+                        return super.visitNewClass(creation, unused);
+                    }
+                }.scan(lambda.getBody(), null);
+                if (!calls.isEmpty()) {
+                    calls.add(0, tree);
+                    report("fallback_call:deferred_call", calls.toArray(Tree[]::new));
+                }
+            }
+        }
+        return super.visitMethodInvocation(tree, boot);
     }
 
     @Override
