@@ -106,6 +106,23 @@ class ReworkTests(unittest.TestCase):
         other.mkdir()
         self.assertEqual(rework.measure(other, self.records)["submitted"], 0)
 
+    def test_accept_only_the_revision_the_user_reviewed(self):
+        first, latest = "a" * 64, "b" * 64
+        self.cli("submit", "one", "--snapshot", first)
+        self.cli("start", "one", "--reason", "recurrence")
+        self.cli("resubmit", "one", "--snapshot", latest)
+        path, = self.records.glob("*.json")
+        before = path.read_bytes()
+        stale = self.cli("accept", "one", "--snapshot", first, code=2)
+        self.assertEqual(stale["reason"], "submission_changed")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIsNone(self.summary()["rework_percent"])
+        self.cli("accept", "one", "--snapshot", latest)
+        status = self.cli("status", "one")
+        self.assertEqual((status["first_snapshot"], status["latest_snapshot"]), (first, latest))
+        self.assertEqual(status["phase"], "accepted")
+        self.assertEqual(self.summary()["confirmed_reasons"], {"recurrence": 1})
+
     def test_corrupt_record_is_not_rewritten_or_counted(self):
         self.record("id", 1, "submit", snapshot="a" * 64)
         path, = self.records.glob("*.json")

@@ -44,26 +44,50 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 class BackendReview extends TreePathScanner<Void, Boolean> {
+    private static final Pattern TRIVIA = Pattern.compile("\\s++|//[^\\r\\n]*+|/\\*.*?\\*/", Pattern.DOTALL);
     private final int index;
     private final CompilationUnitTree unit;
     private final SourcePositions positions;
+    private final String source;
     private final Map<String, List<Tree>> strings = new LinkedHashMap<>();
 
-    BackendReview(int index, CompilationUnitTree unit, SourcePositions positions) {
+    BackendReview(int index, CompilationUnitTree unit, SourcePositions positions, String source) {
         this.index = index;
         this.unit = unit;
         this.positions = positions;
+        this.source = source;
     }
 
-    private void report(String rule, Tree... markers) {
+    private long start(Tree tree) {
+        return positions.getStartPosition(unit, tree);
+    }
+
+    // javac exposes the operands, but not the operator or the inferred var token.
+    private int tokenAfter(Tree previous) {
+        int offset = Math.toIntExact(positions.getEndPosition(unit, previous));
+        Matcher trivia = TRIVIA.matcher(source);
+        while (trivia.region(offset, source.length()).lookingAt()) {
+            offset = trivia.end();
+        }
+        return offset;
+    }
+
+    private void reportAt(String rule, long... offsets) {
         StringBuilder result = new StringBuilder(index + " " + rule);
-        for (Tree marker : markers) {
-            long offset = positions.getStartPosition(unit, marker);
+        for (long offset : offsets) {
             result.append(' ').append(unit.getLineMap().getLineNumber(offset));
         }
         System.out.println(result);
+    }
+
+    private void report(String rule, Tree... markers) {
+        long[] offsets = new long[markers.length];
+        for (int i = 0; i < markers.length; i++) offsets[i] = start(markers[i]);
+        reportAt(rule, offsets);
     }
 
     private static String simpleName(Tree type) {
@@ -73,21 +97,23 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
 
     @Override
     public Void visitConditionalExpression(ConditionalExpressionTree tree, Boolean boot) {
-        report("ternary_expression", tree, tree.getCondition(), tree.getTrueExpression(), tree.getFalseExpression());
+        reportAt("ternary_expression", start(tree), tokenAfter(tree.getCondition()),
+                start(tree.getTrueExpression()), tokenAfter(tree.getTrueExpression()), start(tree.getFalseExpression()));
         return super.visitConditionalExpression(tree, boot);
     }
 
     @Override
     public Void visitBinary(BinaryTree tree, Boolean boot) {
-        if ((tree.getKind() == Tree.Kind.EQUAL_TO || tree.getKind() == Tree.Kind.NOT_EQUAL_TO)
-                && (isNullLiteral(tree.getLeftOperand()) || isNullLiteral(tree.getRightOperand()))) {
-            report("direct_null_comparison", tree);
+        if (tree.getKind() != Tree.Kind.EQUAL_TO && tree.getKind() != Tree.Kind.NOT_EQUAL_TO) {
+            return super.visitBinary(tree, boot);
+        }
+        Tree left = unparenthesized(tree.getLeftOperand());
+        Tree right = unparenthesized(tree.getRightOperand());
+        if (left.getKind() == Tree.Kind.NULL_LITERAL || right.getKind() == Tree.Kind.NULL_LITERAL) {
+            reportAt("direct_null_comparison", start(tree), start(left),
+                    tokenAfter(tree.getLeftOperand()), start(tree.getRightOperand()), start(right));
         }
         return super.visitBinary(tree, boot);
-    }
-
-    private static boolean isNullLiteral(Tree tree) {
-        return unparenthesized(tree).getKind() == Tree.Kind.NULL_LITERAL;
     }
 
     private static Tree unparenthesized(Tree tree) {
@@ -164,11 +190,20 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
         return super.visitClass(tree, boot);
     }
 
+    private void reportInferredType(VariableTree variable) {
+        ModifiersTree modifiers = variable.getModifiers();
+        long offset = start(variable);
+        if (start(modifiers) >= 0) {
+            offset = tokenAfter(modifiers);
+        }
+        reportAt("explicit_type", offset);
+    }
+
     @Override
     public Void visitVariable(VariableTree tree, Boolean boot) {
         // At parse time javac leaves inferred local types and implicit lambda parameters null.
         if (!boot && tree.getType() == null && tree.getInitializer() != null) {
-            report("explicit_type", tree);
+            reportInferredType(tree);
         }
         return super.visitVariable(tree, boot);
     }
@@ -176,7 +211,7 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
     @Override
     public Void visitEnhancedForLoop(EnhancedForLoopTree tree, Boolean boot) {
         if (!boot && tree.getVariable().getType() == null) {
-            report("explicit_type", tree.getVariable());
+            reportInferredType(tree.getVariable());
         }
         return super.visitEnhancedForLoop(tree, boot);
     }
@@ -352,7 +387,7 @@ class BackendReview extends TreePathScanner<Void, Boolean> {
                     }
                 }, List.of("-proc:none"), null, List.of(file));
                 CompilationUnitTree unit = task.parse().iterator().next();
-                BackendReview review = new BackendReview(i, unit, Trees.instance(task).getSourcePositions());
+                BackendReview review = new BackendReview(i, unit, Trees.instance(task).getSourcePositions(), text);
                 review.scan(unit, false);
                 review.reportRepeatedStrings();
             }

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Resolve role instructions and skill tags from declared work artifacts, including HTML interfaces inside documentation tasks. Clarify that direct execution still applies the relevant writing and verification guidance.
+- Mark repeated role feedback and distinguish accepted artifacts from revisions returned for correction. Backend work acceptance can now check the reviewed submission hash under the journal lock.
+- Fix missed Java style violations when a diff changes only a multiline conditional operator, a null comparison or a `var` declaration after modifiers. Selected violations block submission recording.
 - Add a pinned [Java logging reference](skills/backend-logging-review.md) for backend developers and verifiers who select `prepare --tag logging`. Cover argument evaluation, observed state and request context restoration.
 - Add a [request example for existing backends](projects/README.md#기존-백엔드-코드를-개선할-때) covering behavior preservation and independent review. Clarify project style exceptions and keep documentation-only updates scoped to documents.
 - Apply backend correction examples during the first implementation. Clarify direct processing order, logging boundaries, application-owned connections and original query limits. Flag calls inside Optional-style fallbacks for review without assuming I/O or enforcing a blanket lambda ban.

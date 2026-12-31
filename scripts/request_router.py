@@ -126,6 +126,42 @@ def guidance_catalog():
     return result
 
 
+def artifact_guidance(artifacts):
+    """Resolve the caller's declared changes, without interpreting messages or executing skills."""
+    if (type(artifacts) is not list or not 1 <= len(artifacts) <= 8
+            or not all(isinstance(value, str) for value in artifacts)):
+        raise ValueError('invalid_artifacts')
+    data = json.loads((ROOT / 'routing-catalog.json').read_text(), object_pairs_hook=unique)
+    mapping = data['artifact_guidance']
+    if type(mapping) is not dict or set(artifacts) - set(mapping):
+        raise ValueError('unknown_artifact')
+    from workflow import load_config
+    config = load_config(ROOT, ROOT, None)
+    extra = guidance_catalog()
+    documents, roles = [], {}
+    for artifact in dict.fromkeys(artifacts):
+        entry = mapping[artifact]
+        obj(entry, {'role', 'tags'}, 'artifact_guidance')
+        if set(entry) != {'role', 'tags'} or type(entry['tags']) is not list:
+            raise ValueError('invalid_artifact_guidance')
+        role = identifier(entry['role'])
+        for tag in entry['tags']:
+            identifier(tag)
+        if role not in roles:
+            if role in extra:
+                paths = extra[role]['instructions']
+            else:
+                paths = config['roles'][role]['instructions']
+            roles[role] = dict(role=role, tags=[])
+            for path in paths:
+                relative = str(Path(path).resolve(strict=True).relative_to(ROOT.resolve()))
+                if relative not in documents:
+                    documents.append(relative)
+        roles[role]['tags'] = sorted(set(roles[role]['tags']) | set(entry['tags']))
+    return dict(artifacts=list(dict.fromkeys(artifacts)), documents=documents, skills=list(roles.values()),
+                status='selected_not_applied', execution='current', router_model_calls=0)
+
+
 def missing_input(analysis):
     if not isinstance(analysis, dict) or 'needs_input' not in analysis:
         return False
@@ -221,14 +257,21 @@ def reject_constant(_):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('catalog', 'route'))
+    parser.add_argument('command', choices=('catalog', 'route', 'guidance'))
     parser.add_argument('--project', type=Path, default=ROOT)
     parser.add_argument('--local-config', type=Path)
     parser.add_argument('--include-guidance', action='store_true')
+    parser.add_argument('--artifact', action='append')
     args = parser.parse_args(argv)
     try:
         loader = lambda: load_catalog(args.project, args.local_config)
-        if args.command == 'catalog':
+        if args.command == 'guidance':
+            if args.include_guidance or args.local_config:
+                raise ValueError('guidance_is_not_profile_selection')
+            output = artifact_guidance(args.artifact)
+        elif args.artifact:
+            raise ValueError('artifact_is_guidance_only')
+        elif args.command == 'catalog':
             output = dict(version=1, profiles='configured_not_runtime_verified', roles=loader())
             if args.include_guidance:
                 output['guidance_roles'] = guidance_catalog()
@@ -242,7 +285,7 @@ def main(argv=None):
             output = route(value, loader)
         print(json.dumps(output, ensure_ascii=False, separators=(',', ':'), allow_nan=False))
         return 0
-    except (ValueError, TypeError, OSError, RecursionError):
+    except (ValueError, TypeError, KeyError, OSError, RecursionError):
         # Never echo input values, request text, local paths or parser excerpts.
         print('request_router: invalid input or configuration', file=sys.stderr)
         return 2

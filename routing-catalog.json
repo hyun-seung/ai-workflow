@@ -12,6 +12,16 @@
     "learning-visuals": "확정 개념의 메모·마인드맵·도식 준비",
     "learning-connections": "튜터용 연관 질문·답변·공식 근거 준비"
   },
+  "artifact_guidance": {
+    "web-ui": {"role": "frontend", "tags": ["web"]},
+    "react-native-ui": {"role": "frontend", "tags": ["react-native"]},
+    "backend": {"role": "backend", "tags": ["code-quality"]},
+    "technical-document": {"role": "technical-writer", "tags": []},
+    "office-document": {"role": "office-author", "tags": []},
+    "architecture": {"role": "architect", "tags": []},
+    "visual-design": {"role": "designer", "tags": []},
+    "verification": {"role": "verifier", "tags": []}
+  },
   "guidance_roles": {
     "technical-writer": {
       "summary": "README·API 가이드·ADR의 근거 조사와 기술 문서 변경",

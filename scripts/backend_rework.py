@@ -10,11 +10,11 @@ import statistics
 import sys
 
 from comparison_metrics import utc
+from feedback_patterns import CORRECTIONS
 import lifecycle_io as io
 from request_router import identifier
 from run_records import validate_records_dir
 
-CORRECTIONS = ("defect", "omission", "recurrence")
 OTHER = ("new_requirement", "criteria_change", "preference")
 HASH = re.compile(r"[0-9a-f]{64}")
 ALLOWED = {
@@ -111,6 +111,13 @@ def load(path, project):
     return tasks
 
 
+def latest_submission(history):
+    for event in reversed(history):
+        if event["action"] in ("submit", "resubmit"):
+            return event
+    raise ValueError("missing_submission")
+
+
 def check_event(history, event):
     """Choose the transition while holding the same lock that persists it."""
     if event["action"] == "start":
@@ -126,7 +133,7 @@ def check_event(history, event):
         return dict(action="submit", snapshot=snapshot)
     state = replay(history)
     if state["phase"] == "pending":
-        last = next(e for e in reversed(history) if "snapshot" in e)
+        last = latest_submission(history)
         require(snapshot == last["snapshot"], "no_correction_started")
         require(time_missing == last.get("time_missing", False), "different_time_coverage")
         return None
@@ -150,7 +157,12 @@ def measure(project, directory, work=None, event=None, *, from_check=False):
         if from_check and key not in tasks:
             return {"phase": "new"}
         require(key in tasks, "unknown_work")
-        return replay(tasks[key])
+        history = tasks[key]
+        result = replay(history)
+        if not from_check:
+            result["first_snapshot"] = history[0]["snapshot"]
+            result["latest_snapshot"] = latest_submission(history)["snapshot"]
+        return result
 
     require(key is not None, "missing_work")
     with io.locked(path.with_suffix(".lock"), project):
@@ -163,6 +175,10 @@ def measure(project, directory, work=None, event=None, *, from_check=False):
             event = check_event(history, event)
             if event is None:
                 return dict(replay(history), recorded=False)
+        elif event["action"] == "accept" and "snapshot" in event:
+            # Check under the write lock. The existing journal already binds acceptance by order.
+            require(latest_submission(history)["snapshot"] == event["snapshot"], "submission_changed")
+            event = {k: v for k, v in event.items() if k != "snapshot"}
         history.append(dict(event, at=io.now()))
         result = replay(history)
         data = {"version": 1, "project": project_key, "tasks": tasks}
@@ -189,6 +205,9 @@ def main(argv=None):
         command.add_argument("work", help="stable local task key, never a message or path")
         if action in ("submit", "resubmit"):
             command.add_argument("--snapshot", required=True, help="snapshot from backend_check.py review")
+        if action == "accept":
+            command.add_argument("--snapshot", default=argparse.SUPPRESS,
+                                 help="only accept if this is still the latest submitted snapshot")
         if action == "resubmit":
             command.add_argument("--time-missing", action="store_true")
         if action in ("start", "note"):

@@ -39,8 +39,12 @@ backend_rework() {
 }
 ```
 
-- 사용자가 원래 기준으로 명시적으로 수용하면 `backend_rework accept work-01`로 확정한다.
-  수정 없이 첫 제출에서 확정할 수도 있다. 침묵·테스트 성공·푸시로 수용을 추정하지 않는다.
+- `backend_rework status work-01`의 `first_snapshot`과 `latest_snapshot`은 최초·최근 제출 파일 집합의 해시다.
+  사용자가 작업 전체를 명시적으로 수용하면 그때 검토한 제출본의 해시로
+  `backend_rework accept work-01 --snapshot "$REVIEWED_SNAPSHOT"`을 실행한다.
+  도중에 재제출됐다면 `submission_changed`로 거절한다. 새 해시로 바꿔 재시도하지 않는다.
+  기존 해시 없는 `accept`는 최근 제출본에 대한 확인으로 유지한다.
+  [개별 사례 수용](role-feedback.md#다음-작업에서-우선-확인할-항목)·침묵·테스트 성공·푸시로 전체 수용을 추정하지 않는다.
   확정된 작업은 닫히며 이후 별도 요청은 새 작업으로 구분한다.
 - 검사한 파일 집합과 현재 내용이 `snapshot`을 결정한다. 같은 범위의 파일을 빠뜨리지 않는다.
   누락·부분 검사·여러 묶음은 단일 제출로 기록하지 않는다. 검토 후보가 없어도 통과를 증명하지 않는다.

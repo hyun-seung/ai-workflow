@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import backend_analysis
+from feedback_patterns import OUTCOMES
 import skill_catalog as catalog
 
 REQUIRED = {"code-quality": "clean-code", "spring-boot": "spring-boot"}
@@ -34,9 +35,13 @@ def feedback(root, role, stream, excluded):
         raise ValueError("invalid brief")
     for item in notes:
         if (not isinstance(item, dict) or item.get("role") not in ("backend", role, "all")
-                or set(item) - {"role", "note", "example"}
+                or set(item) - {"role", "note", "example", "repeated", "outcome"}
+                or ("repeated" in item and item["repeated"] is not True)
                 or not isinstance(item.get("note"), str) or not item["note"].strip()):
             raise ValueError("invalid role or note")
+        if "outcome" in item and (item["outcome"] not in OUTCOMES
+                                  or (item["outcome"] == "accepted") != ("example" in item)):
+            raise ValueError("invalid example outcome")
         if "example" in item:
             example = item["example"]
             if (not isinstance(example, dict) or set(example) != {"before", "after", "check"}

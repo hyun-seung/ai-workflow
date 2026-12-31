@@ -116,6 +116,20 @@ class PreparationTests(unittest.TestCase):
             with self.subTest(length=len(invalid)), self.assertRaises(ValueError):
                 checks.feedback(self.root, "backend", io.BytesIO(invalid), False)
 
+    def test_feedback_distinguishes_repeated_directions_from_accepted_examples(self):
+        accepted = dict(role="backend", note="Order", outcome="accepted",
+                        example=dict(before="a", after="b", check="check order"))
+        returned = dict(role="backend", note="Scope", repeated=True, outcome="omission")
+        def prepare(notes):
+            return checks.feedback(self.root, "verifier", io.BytesIO(json.dumps(notes).encode()), False)
+
+        self.assertEqual(prepare([returned, accepted])["private_brief"], [returned, accepted])
+        for invalid in (dict(returned, repeated=1), dict(returned, outcome="tested"),
+                        dict(returned, outcome="accepted"), dict(accepted, outcome="recurrence"),
+                        dict(accepted, source_sha256="a" * 64)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                prepare([invalid])
+
 
 class ReviewTests(unittest.TestCase):
     def setUp(self):
@@ -357,6 +371,73 @@ record Body(@com.fasterxml.jackson.annotation.JsonValue Map<String,Object> value
         self.assertEqual(self.cli("review", "--enforce-rule", "ternary_expression", "Log.java")["violations"], [])
         self.assertEqual(self.cli("review", "--current-files", "--enforce-rule", "ternary_expression",
                                   "Log.java", status=1)["status"], "style_failed")
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_multiline_style_tokens_on_changed_lines_block_submission(self):
+        path = self.root / "Choices.java"
+        original = """class Choices {
+    boolean choose(boolean a, boolean b, boolean c) {
+        return a /* ? */
+            &&
+            b
+            ||
+            c;
+    }
+    boolean same(Object value, Object other) {
+        return value
+            == ((
+                other
+            ));
+    }
+    void run() {
+        final /* var */
+            int count = 1;
+    }
+}"""
+        path.write_text(original)
+        self.git("add", path.name)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "before")
+        path.write_text(original.replace("&&", "?").replace("||", ":")
+                        .replace("    other", "    null").replace("int count", "var count"))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        journal = Path(folder.name).resolve()
+        result = self.cli("review", "--enforce-rule", "explicit_type",
+                          "--enforce-rule", "ternary_expression", "--enforce-rule", "direct_null_comparison",
+                          "--submit", "work-01", "--records-dir", str(journal), path.name, status=1)
+        self.assertEqual([(v["rule"], v["line"]) for v in result["violations"]],
+                         [("ternary_expression", 4), ("direct_null_comparison", 12), ("explicit_type", 17)])
+        self.assertFalse(result["rework"]["recorded"])
+        self.assertEqual(list(journal.iterdir()), [])
+
+    @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
+    def test_multiline_null_operator_and_comment_only_edits(self):
+        path = self.root / "Compare.java"
+        original = """class Compare {
+    boolean same(Object value) {
+        return value
+            /* == */
+            !=
+            null;
+    }
+    boolean choose(boolean a, boolean b, boolean c) {
+        return a
+            // ?
+            ? b : c;
+    }
+}"""
+        path.write_text(original)
+        self.git("add", path.name)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "before")
+        comments = original.replace("/* == */", "/* != */").replace("// ?", "// ? :")
+        path.write_text(comments)
+        args = ("review", "--enforce-rule", "direct_null_comparison", "--enforce-rule", "ternary_expression")
+        self.assertEqual(self.cli(*args, path.name)["candidates"], [])
+        path.write_text(comments.replace("!=\n", "==\n"))
+        result = self.cli(*args, path.name, status=1)
+        self.assertEqual(result["violations"], [{"file": path.name, "rule": "direct_null_comparison", "line": 5}])
 
     @unittest.skipUnless(shutil.which("javac"), "requires a JDK 17+")
     def test_repeated_keys_are_advisory_and_do_not_expose_literal_values(self):
